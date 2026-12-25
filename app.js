@@ -1237,6 +1237,31 @@
   });
 
   // ---- 웹앱 전용: 위성지도 키, 휴대폰 설치 ----
+  // 저장한 키로 위성 조각 하나를 받아 보고, 실패하면 브이월드가 알려 주는 이유를 보여 준다
+  async function checkWebKey() {
+    const key = webKey();
+    say('위성지도 연결을 확인하는 중입니다…');
+    const loaded = await new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve(true);
+      image.onerror = () => resolve(false);
+      image.src = `https://api.vworld.kr/req/wmts/1.0.0/${encodeURIComponent(key)}/Satellite/7/49/109.jpeg`;
+    });
+    if (loaded) {
+      map.removeLayer(streetMap);
+      bases['위성지도'].addTo(map);
+      localStorage.setItem(BASE_KEY, '위성지도');
+      say('위성지도에 연결했습니다.');
+      alert('위성지도에 연결했습니다.');
+      return;
+    }
+    let reason = '인증키는 확인됐지만 위성 영상을 받지 못했습니다. 잠시 뒤 다시 저장해 보세요.';
+    try { await geocode('서울특별시 중구 세종대로 110'); }
+    catch (error) { reason = error.message; }
+    say(`위성지도 연결 실패: ${reason}`);
+    alert(`위성지도 연결 실패\n\n${reason}\n\n저장된 인증키 길이: ${key.length}자`);
+  }
+
   if (isWeb) {
     $('map-key-open').hidden = false;
     $('map-key-open').addEventListener('click', () => {
@@ -1247,13 +1272,16 @@
     });
     $('map-key-dialog').addEventListener('close', () => {
       const action = $('map-key-dialog').returnValue;
-      const value = $('map-key').value.trim();
+      // 복사해 붙일 때 섞이는 공백을 지운다
+      const value = $('map-key').value.replace(/\s/g, '');
       if (action === 'remove') localStorage.removeItem(KEY_KEY);
-      else if (action === 'ok' && value) localStorage.setItem(KEY_KEY, value);
-      else return;
+      else if (action === 'ok' && (value || webKey())) {
+        if (value) localStorage.setItem(KEY_KEY, value);
+      } else return;
       bases['위성지도'].eachLayer((layer) => layer.redraw());
       geoError = '';
       render(false);
+      if (action === 'ok') checkWebKey();
     });
     for (const [rel, href] of [['manifest', 'manifest.webmanifest'], ['apple-touch-icon', 'icon-192.png']]) {
       const link = el('link');
