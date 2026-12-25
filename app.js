@@ -1,7 +1,7 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
-    planRoute, kakaoLinks, newProject, loadStore, photoKey, inProject,
+    planRoute, kakaoLinks, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
@@ -242,7 +242,6 @@
   function select(item, move) {
     if (!leaveForm()) return;
     stopEditing();
-    showView('map');
     selected = item;
     routeOpen = false;
     pickingStart = false;
@@ -590,10 +589,31 @@
   });
 
   // 대상·출발지·조건이 바뀌면 이전 추천은 버린다
+  let planToken = 0;
+
   function dropPlan() {
+    planToken++;
     plan = null;
     renderRoute();
   }
+
+  let roadQueue = Promise.resolve();
+  function roadGet(url) {
+    const result = roadQueue.then(async () => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error(`길찾기 서버 ${response.status}`);
+      return response.json();
+    });
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 1100));
+    roadQueue = result.then(pause, pause);
+    return result;
+  }
+
+  const duration = (min) => {
+    const total = Math.round(min);
+    return total < 60 ? `${total}분` : `${Math.floor(total / 60)}시간 ${total % 60}분`;
+  };
+  const leg = (km, min) => `${km.toFixed(1)} km${min === undefined ? '' : ', ' + duration(min)}`;
 
   function pin(label, color) {
     return L.divIcon({ className: '', iconSize: null,
@@ -609,7 +629,7 @@
     $('save-plan').hidden = !plan;
     if (!routeOpen) { map.invalidateSize(); return; }
 
-    $('target-count').textContent = `선택한 곳: ${targets.size}곳`;
+    $('make-plan').textContent = targets.size ? `${targets.size}곳 방문 순서 추천` : '목록에서 방문할 곳을 체크하세요';
     $('start-text').textContent = pickingStart ? '지도를 눌러 출발지를 정하세요.'
       : start ? start.map((n) => n.toFixed(5)).join(', ') : '아직 정하지 않았습니다.';
     if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false }).addTo(routeLayer);
@@ -617,16 +637,27 @@
     (plan || []).forEach((day, d) => {
       const color = DAY_COLORS[d % DAY_COLORS.length];
       const box = el('div', undefined, 'day');
-      const title = el('h4', `${d + 1}일차 · 직선 ${day.totalKm.toFixed(1)} km`);
-      title.style.borderColor = color;
+      box.style.setProperty('--day', color);
+      const head = el('div', undefined, 'day-head');
+      const total = el('div');
+      total.append(el('strong', `${day.totalKm.toFixed(1)} km`),
+        el('small', day.line ? `운전 약 ${duration(day.totalMin)}` : '직선거리'));
+      head.append(el('h4', `${d + 1}일차`), total);
       const stops = el('ol');
-      day.stops.forEach(({ item, km }, i) => {
-        stops.append(el('li', `${item['시설물명']} (${km.toFixed(1)} km)`));
+      const row = (badge, name, km, min) => {
+        const li = el('li');
+        const info = el('div');
+        info.append(el('span', name), el('small', leg(km, min)));
+        li.append(el('b', badge), info);
+        stops.append(li);
+      };
+      day.stops.forEach(({ item, km, min }, i) => {
+        row(String(i + 1), item['시설물명'], km, min);
         L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color) })
           .on('click', () => select(item, false)).addTo(routeLayer);
       });
-      box.append(title, stops);
-      if (day.backKm) box.append(el('div', `출발지 복귀 ${day.backKm.toFixed(1)} km`));
+      if (day.backKm) row('↩', '출발지 복귀', day.backKm, day.backMin);
+      box.append(head, stops);
 
       const points = [{ name: d && !$('return-home').checked ? '전날 마지막 장소' : '출발지', position: day.from },
         ...day.stops.map(({ item }) => ({ name: item['시설물명'], position: item.position }))];
@@ -640,8 +671,20 @@
         box.append(a);
       });
       $('days').append(box);
-      L.polyline(points.map((p) => p.position), { color, weight: 3, dashArray: '6 6' }).addTo(routeLayer);
+      // 도로 경로는 실선, 직선거리는 점선
+      L.polyline(day.line || points.map((p) => p.position),
+        day.line ? { color, weight: 5, opacity: .8 } : { color, weight: 3, dashArray: '6 6' })
+        .addTo(routeLayer);
     });
+    if (plan && plan.some((day) => day.line)) {
+      const note = el('p', '경로: OSRM · © OpenStreetMap 기여자 · 실시간 교통 미반영. ', 'hint');
+      const fix = el('a', '지도 오류 수정');
+      fix.href = 'https://www.openstreetmap.org/fixthemap';
+      fix.target = '_blank';
+      fix.rel = 'noopener';
+      note.append(fix);
+      $('days').append(note);
+    }
     map.invalidateSize();
   }
 
@@ -655,33 +698,52 @@
     renderDetail();
     renderRoute();
   });
-  $('select-visible').addEventListener('click', () => {
-    for (const item of filterItems(parsed.items, filters)) if (item.position) targets.add(item);
-    render(false);
-    dropPlan();
-  });
-  $('select-none').addEventListener('click', () => { targets.clear(); render(false); dropPlan(); });
   $('pick-start').addEventListener('click', () => { pickingStart = true; renderRoute(); });
   $('per-day').addEventListener('input', dropPlan);
   $('return-home').addEventListener('change', dropPlan);
-  $('make-plan').addEventListener('click', () => {
+  $('make-plan').addEventListener('click', async () => {
     if (!targets.size) { say('방문할 곳을 먼저 체크해 주세요.'); return; }
     if (!start) { say('출발지를 먼저 지정해 주세요.'); return; }
-    plan = planRoute(start, [...targets], {
-      perDay: Number($('per-day').value), returnHome: $('return-home').checked,
-    });
+    const chosen = [...targets];
+    const from = start;
+    const options = { perDay: Number($('per-day').value), returnHome: $('return-home').checked };
+    dropPlan();
+    const token = planToken;
+    let next = null;
+    let problem = '';
+    $('make-plan').disabled = true;
+    say('도로 경로를 계산하는 중입니다…');
+    try {
+      if (chosen.length > ROAD_LIMIT) throw new Error(`도로 경로는 ${ROAD_LIMIT}곳까지 계산합니다.`);
+      const cost = await roadCost([from, ...chosen.map((i) => i.position)], roadGet);
+      next = await toRoad(planRoute(from, chosen, { ...options, cost }), from, options.returnHome, roadGet);
+    } catch (error) {
+      console.error(error);
+      problem = error.message;
+      next = planRoute(from, chosen, options);
+    } finally {
+      $('make-plan').disabled = false;
+    }
+    // 계산하는 동안 대상이나 조건이 바뀌었으면 버린다
+    if (token !== planToken) return;
+    plan = next;
+    render(false);
     renderRoute();
-    map.fitBounds([start, ...[...targets].map((i) => i.position)], { padding: [40, 40], maxZoom: 14 });
+    // 휴대폰에서는 동선창이 작아서 결과가 가려진다
+    if (window.matchMedia('(max-width: 700px)').matches) $('days').scrollIntoView({ block: 'start' });
+    if (problem) say(`도로 경로를 받지 못해 직선거리로 계산했습니다. (${problem})`);
+    map.fitBounds([from, ...chosen.map((i) => i.position)], { padding: [40, 40], maxZoom: 14 });
   });
   $('save-plan').addEventListener('click', () => {
-    const rows = plan.flatMap((day, d) => day.stops.map(({ item, km }, i) => ({
+    const rows = plan.flatMap((day, d) => day.stops.map(({ item, km, min }, i) => ({
       '일자': `${d + 1}일차`, '순서': i + 1, '시설물명': item['시설물명'], '종류': item['종류'],
       '주소': item['주소'], '위도': item.position[0], '경도': item.position[1],
-      '등급': item['등급'], '이전 지점에서 직선거리(km)': Number(km.toFixed(1)),
+      '등급': item['등급'], [day.line ? '이전 지점에서 도로거리(km)' : '이전 지점에서 직선거리(km)']:
+        Number(km.toFixed(1)), '운전시간(분)': min === undefined ? '' : Math.round(min),
     })));
     const book = XLSX.utils.book_new();
     const sheet = XLSX.utils.json_to_sheet(rows);
-    sheet['!cols'] = [8, 6, 20, 10, 26, 11, 11, 6, 26].map((wch) => ({ wch }));
+    sheet['!cols'] = [8, 6, 20, 10, 26, 11, 11, 6, 26, 14].map((wch) => ({ wch }));
     XLSX.utils.book_append_sheet(book, sheet, '조사일정');
     XLSX.writeFile(book, '조사일정.xlsx');
   });
@@ -806,7 +868,6 @@
   $('add-facility').addEventListener('click', () => {
     routeOpen = false;
     pickingStart = false;
-    showView('map');
     renderRoute();
     render(false);
     selected = null;
@@ -873,25 +934,16 @@
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
   }
 
-  function showView(view) {
-    document.body.classList.toggle('view-list', view === 'list');
-    $('tab-map').setAttribute('aria-pressed', view === 'map');
-    $('tab-list').setAttribute('aria-pressed', view === 'list');
-    map.invalidateSize();
-  }
-  // 좁은 화면에서는 도구 버튼을 메뉴로 접는다
-  function setMenu(open) {
-    document.body.classList.toggle('menu-open', open);
-    $('menu').setAttribute('aria-expanded', open);
-    map.invalidateSize();
-  }
-  $('menu').addEventListener('click', () => setMenu(!document.body.classList.contains('menu-open')));
-  document.querySelector('header').addEventListener('click', (event) => {
-    if (event.target.id !== 'menu' && event.target.closest('button, label')) setMenu(false);
+  // 상단 묶음 메뉴: 하나만 열고, 고르거나 바깥을 누르거나 Esc면 닫는다
+  const menus = [...document.querySelectorAll('header .menu')];
+  const closeMenus = (except) => menus.forEach((m) => { if (m !== except) m.open = false; });
+  document.addEventListener('click', (event) => {
+    const menu = event.target.closest('.menu');
+    closeMenus(menu);
+    // 파일 선택 창이 먼저 열리도록 잠시 뒤에 닫는다
+    if (menu && event.target.closest('.items')) setTimeout(() => closeMenus(), 0);
   });
-  $('tab-map').addEventListener('click', () => showView('map'));
-  $('tab-list').addEventListener('click', () => showView('list'));
-
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenus(); });
   // ---- 팀 공유 ----
   const config = window.TEAM_CONFIG || {};
   const client = config.url && config.key && window.supabase

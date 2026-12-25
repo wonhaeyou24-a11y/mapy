@@ -52,7 +52,6 @@ aside { width: 300px; display: flex; flex-direction: column; border-right: 1px s
 dialog { border: 1px solid #bbb; border-radius: 10px; width: min(360px, 92vw); }
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog input { font: inherit; width: 100%; padding: 6px; }
-#tabs, #menu { display: none; }
 #project-bar { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center;
   padding-right: 10px; border-right: 1px solid #ccc; }
 #project { font: inherit; padding: 6px 8px; border: 2px solid #1c5fb8; border-radius: 6px; max-width: 240px; }
@@ -99,6 +98,20 @@ button:disabled { opacity: .4; }
   background: #fff; box-shadow: var(--shadow); }
 #project-delete, #clear { color: var(--danger); }
 #status { flex-basis: 100%; font-size: 11px; color: var(--sub); }
+
+.menu { position: relative; }
+.menu summary { list-style: none; display: inline-block; cursor: pointer; }
+.menu summary::-webkit-details-marker { display: none; }
+.menu summary::after { content: "▾"; margin-left: 5px; color: var(--sub); }
+.menu[open] summary { background: #e5e5ea; }
+.menu .items { position: absolute; top: calc(100% + 6px); left: 0; z-index: 2000; display: flex;
+  flex-direction: column; min-width: 170px; padding: 5px; border-radius: 10px; background: #f6f6f8;
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18), 0 10px 30px rgba(0, 0, 0, .22); }
+.menu:last-of-type .items { left: auto; right: 0; }
+header .menu .items > * { display: block; width: 100%; text-align: left; background: none;
+  box-shadow: none; white-space: nowrap; padding: 6px 10px; }
+header .menu .items > [hidden] { display: none; }
+header .menu .items > *:hover:not(:disabled) { background: var(--accent); color: #fff; }
 
 /* 사이드바 */
 aside { background: var(--sidebar); border-right: 1px solid var(--line); }
@@ -156,31 +169,76 @@ dialog::backdrop { background: rgba(0, 0, 0, .2); }
 .leaflet-bar a { background: transparent; color: var(--text); border-bottom-color: var(--line); }
 .leaflet-control-layers-expanded { padding: 7px 12px; }
 
+/* 조사 동선: 맥 설정 창처럼 묶은 카드 */
+#route h2 { margin: 0 0 10px; }
+#route .group, #route .day { background: #fff; border-radius: 12px;
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .1), 0 1px 3px rgba(0, 0, 0, .06); }
+#route .row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 44px; margin: 0 12px; padding: 4px 0; }
+#route .row + .row { border-top: 1px solid var(--line); }
+#route .row small { display: block; color: var(--sub); font-size: 11px; }
+#route .row button { flex-shrink: 0; }
+#route #per-day { width: 56px; text-align: center; border: 0; border-radius: 7px; background: var(--fill);
+  padding: 5px 2px; }
+#route .switch { appearance: none; flex-shrink: 0; width: 38px; height: 23px; margin: 0; border: 0;
+  border-radius: 12px; background: #d1d1d6; position: relative; cursor: pointer; transition: background .15s; }
+#route .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 19px; height: 19px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: left .15s; }
+#route .switch:checked { background: #34c759; }
+#route .switch:checked::after { left: 17px; }
+#route #make-plan, #route #save-plan { display: block; width: 100%; min-height: 34px; margin: 12px 0 0;
+  font-weight: 600; }
+#route #make-plan { background: var(--accent); color: #fff; }
+#route #make-plan:disabled { opacity: .45; }
+#route #save-plan[hidden] { display: none; }
+#route .day { margin-top: 12px; padding: 12px; }
+#route .day-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#route .day h4 { margin: 0; padding: 3px 10px; border: 0; border-radius: 999px; font-size: 12px;
+  background: var(--day); color: #fff; }
+#route .day-head > div { text-align: right; }
+#route .day-head strong { display: block; font-size: 17px; letter-spacing: -.02em; }
+#route .day small { display: block; color: var(--sub); font-size: 11px; }
+#route .day ol { list-style: none; margin: 10px 0 0; padding: 0; }
+#route .day li { display: flex; gap: 10px; position: relative; padding-bottom: 10px; }
+#route .day li:not(:last-child)::before { content: ""; position: absolute; left: 10px; top: 22px; bottom: 0;
+  width: 2px; background: var(--day); opacity: .25; }
+#route .day li b { flex: 0 0 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 11px; color: var(--day); box-shadow: inset 0 0 0 2px var(--day); }
+#route .day a { display: block; margin: 0; padding: 7px; border-radius: 8px; text-align: center;
+  text-decoration: none; font-weight: 600; color: var(--accent); background: rgba(0, 122, 255, .1); }
+#route .day a + a { margin-top: 6px; }
+#route #days .hint { color: var(--sub); font-size: 11px; margin: 10px 4px; }
+#route #days .hint a { color: var(--accent); }
+
 @media (max-width: 700px) {
-  body { height: 100dvh; }
-  header { gap: 4px; padding: 6px 8px; }
-  header h1 { display: none; }
-  header button, header .button { display: inline-flex; align-items: center; min-height: 36px;
+  /* 한 화면: 위에 지도, 아래에 목록. 상세창과 동선창은 아래쪽에 열린다 */
+  body { height: 100dvh; overflow: hidden; }
+  header { flex-wrap: wrap; gap: 4px; padding: 6px 8px 2px; }
+  header h1, .wide-only { display: none; }
+  header button, header .button { display: inline-flex; align-items: center; min-height: 34px;
     padding: 2px 8px; font-size: 13px; white-space: nowrap; }
   header [hidden] { display: none; }
-  #status { width: 100%; font-size: 12px; }
-  #menu { display: inline-flex; margin-left: auto; }
-  #project-bar { display: contents; }
-  #project { flex: 1; min-width: 0; max-width: none; min-height: 36px; }
-  body:not(.menu-open) header button:not(#menu), body:not(.menu-open) header .button { display: none; }
-  /* 프로젝트 선택과 메뉴 버튼을 첫 줄에 둔다 */
-  body.menu-open header button:not(#menu), body.menu-open header .button { order: 1; }
-  #status { order: 2; }
-  main { flex-direction: column; position: relative; }
-  aside { width: auto; flex: 1; min-height: 0; border: 0; }
-  body:not(.view-list) aside { display: none; }
-  body.view-list #map { display: none; }
-  #list li { min-height: 48px; }
+  .menu summary::after { content: none; }
+  #project { flex: 1; min-width: 0; min-height: 34px; }
+  #status { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { flex-direction: column; }
+  #map { order: 0; flex: 1; min-height: 0; }
+  aside { order: 1; width: auto; height: 42%; flex-shrink: 0; border: 0;
+    border-top: 1px solid var(--line); }
+  #filters { flex-direction: row; padding: 6px 8px 0; }
+  #filters input { flex: 1; min-width: 0; }
+  #summary { padding: 6px 8px; flex-wrap: nowrap; overflow-x: auto; flex-shrink: 0; }
+  #add-facility { margin: 0 8px 4px; flex-shrink: 0; }
+  #list { flex: 1; min-height: 0; }
+  #list li { min-height: 44px; }
   #list input[type="checkbox"] { width: 22px; height: 22px; }
-  #detail, #route { width: auto; height: 55%; border: 0; border-top: 2px solid #999; }
-  #tabs { display: flex; border-top: 1px solid #ddd; }
-  #tabs button { flex: 1; border: 0; border-radius: 0; min-height: 48px; }
-  #tabs button[aria-pressed="true"] { background: #e6eefb; font-weight: bold; }
+  #detail, #route { order: 2; width: auto; height: 55%; flex-shrink: 0; border: 0;
+    border-top: 1px solid #bbb; }
+  main:has(#detail:not([hidden])) aside { display: none; }
+  /* 동선을 짤 때는 목록에서 체크해야 하므로 셋을 나눠 보여준다 */
+  main:has(#route:not([hidden])) aside { height: 28%; }
+  main:has(#route:not([hidden])) :is(#filters, #summary, #add-facility) { display: none; }
+  #route { height: 40%; }
   /* 16px보다 작으면 입력할 때 휴대폰 화면이 확대된다 */
-  input, select { font-size: 16px !important; }
+  input, select, textarea { font-size: 16px !important; }
 }

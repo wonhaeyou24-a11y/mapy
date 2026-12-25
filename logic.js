@@ -93,26 +93,26 @@
     return 2 * 6371 * Math.asin(Math.sqrt(h));
   }
 
-  function pathLength(points) {
-    return points.slice(1).reduce((sum, p, i) => sum + distance(points[i], p), 0);
+  function pathLength(points, cost) {
+    return points.slice(1).reduce((sum, p, i) => sum + cost(points[i], p), 0);
   }
 
   // 가까운 곳부터 잇고, 구간을 뒤집어 짧아지면 바꾼다(2-opt). end가 있으면 그곳에서 끝난다.
-  function order(start, items, end) {
+  function order(start, items, end, cost) {
     const rest = [...items];
     let route = [];
     let here = start;
     while (rest.length) {
       let best = 0;
       for (let i = 1; i < rest.length; i++) {
-        if (distance(here, rest[i].position) < distance(here, rest[best].position)) best = i;
+        if (cost(here, rest[i].position) < cost(here, rest[best].position)) best = i;
       }
       const [next] = rest.splice(best, 1);
       route.push(next);
       here = next.position;
     }
     const length = (list) => pathLength(
-      [start, ...list.map((i) => i.position), ...(end ? [end] : [])]);
+      [start, ...list.map((i) => i.position), ...(end ? [end] : [])], cost);
     let improved = true;
     while (improved) {
       improved = false;
@@ -127,14 +127,15 @@
   }
 
   // returnHome: 매일 출발지에서 나가 돌아온다. 아니면 전날 마지막 장소에서 이어 간다.
-  function planRoute(start, items, { perDay = 3, returnHome = true } = {}) {
+  // cost(a, b): 순서를 정할 때 쓰는 값 (기본은 직선거리, 도로 경로에서는 운전 시간)
+  function planRoute(start, items, { perDay = 3, returnHome = true, cost = distance } = {}) {
     const size = Math.max(1, Math.floor(perDay) || 1);
-    const all = order(start, items.filter((i) => i.position), returnHome ? start : null);
+    const all = order(start, items.filter((i) => i.position), returnHome ? start : null, cost);
     const days = [];
     let from = start;
     for (let i = 0; i < all.length; i += size) {
       let chunk = all.slice(i, i + size);
-      if (returnHome) chunk = order(start, chunk, start);
+      if (returnHome) chunk = order(start, chunk, start, cost);
       let here = from;
       const stops = chunk.map((item) => {
         const km = distance(here, item.position);
@@ -257,7 +258,50 @@
     project.dirty = true;
   }
 
-  const api = { DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
+  // ---- 차량 경로 (OpenStreetMap 길찾기 서버, 실시간 교통 미반영) ----
+  const ROAD_SERVER = 'https://routing.openstreetmap.de/routed-car';
+  const ROAD_LIMIT = 90;
+  const lonLat = (points) => points.map(([lat, lng]) => `${lng},${lat}`).join(';');
+
+  // get(url)은 응답 JSON을 돌려준다
+  async function roadCost(points, get) {
+    const body = await get(`${ROAD_SERVER}/table/v1/driving/${lonLat(points)}?annotations=duration`);
+    if (body.code !== 'Ok') throw new Error(body.code);
+    const index = new Map(points.map((p, i) => [p.join(), i]));
+    // 길이 없는 곳(섬 등)은 아주 먼 값으로 둔다
+    return (a, b) => body.durations[index.get(a.join())][index.get(b.join())] ?? 1e9;
+  }
+
+  // 지나는 순서대로 준 지점들의 도로 경로: 구간별 거리(km)·시간(분)과 선
+  async function roadRoute(points, get) {
+    const body = await get(
+      `${ROAD_SERVER}/route/v1/driving/${lonLat(points)}?overview=full&geometries=geojson`);
+    if (body.code !== 'Ok') throw new Error(body.code);
+    const route = body.routes[0];
+    return {
+      legs: route.legs.map((leg) => ({ km: leg.distance / 1000, min: leg.duration / 60 })),
+      line: route.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+    };
+  }
+
+  // 일정의 직선거리를 도로 거리·시간으로 바꾼다
+  async function toRoad(days, start, returnHome, get) {
+    for (const day of days) {
+      const points = [day.from, ...day.stops.map((s) => s.item.position)];
+      if (returnHome) points.push(start);
+      const { legs, line } = await roadRoute(points, get);
+      day.stops.forEach((stop, i) => Object.assign(stop, legs[i]));
+      const back = returnHome ? legs[legs.length - 1] : { km: 0, min: 0 };
+      day.backKm = back.km;
+      day.backMin = back.min;
+      day.totalKm = legs.reduce((sum, leg) => sum + leg.km, 0);
+      day.totalMin = legs.reduce((sum, leg) => sum + leg.min, 0);
+      day.line = line;
+    }
+    return days;
+  }
+
+  const api = { ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, kakaoLinks, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems };
   if (typeof module !== 'undefined') module.exports = api;

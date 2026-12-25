@@ -11,23 +11,35 @@
 <body>
 <header>
   <h1>시설물 지도</h1>
-  <span id="project-bar">
-    <select id="project" aria-label="프로젝트"></select>
-    <button id="project-new">새 프로젝트</button>
-    <button id="project-rename">이름 변경</button>
-    <button id="project-delete">프로젝트 삭제</button>
-  </span>
-  <label class="button">엑셀 올리기
-    <input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>
-  </label>
-  <button id="sample">가상 자료 보기</button>
-  <button id="template">엑셀 양식 내려받기</button>
-  <button id="export">엑셀로 내보내기</button>
-  <button id="route-toggle">조사 동선</button>
-  <button id="map-key-open" hidden>위성지도 설정</button>
-  <button id="team-open" hidden>팀 공유</button>
-  <button id="clear">자료 비우기</button>
-  <button id="menu" aria-expanded="false">메뉴</button>
+  <select id="project" aria-label="프로젝트"></select>
+  <details class="menu">
+    <summary class="button">프로젝트</summary>
+    <div class="items">
+      <button id="project-new">새 프로젝트</button>
+      <button id="project-rename">이름 변경</button>
+      <button id="project-delete">프로젝트 삭제</button>
+    </div>
+  </details>
+  <details class="menu">
+    <summary class="button">엑셀</summary>
+    <div class="items">
+      <label class="button">엑셀 올리기
+        <input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>
+      </label>
+      <button id="export">엑셀로 내보내기</button>
+      <button id="template">엑셀 양식 내려받기</button>
+    </div>
+  </details>
+  <button id="route-toggle"><span class="wide-only">조사 </span>동선</button>
+  <details class="menu">
+    <summary class="button">설정</summary>
+    <div class="items">
+      <button id="sample">가상 자료 보기</button>
+      <button id="map-key-open" hidden>위성지도 설정</button>
+      <button id="team-open" hidden>팀 공유</button>
+      <button id="clear">자료 비우기</button>
+    </div>
+  </details>
   <span id="status" role="status"></span>
 </header>
 <main>
@@ -44,25 +56,21 @@
   <section id="detail" aria-label="상세 정보" hidden></section>
   <section id="route" aria-label="조사 동선" hidden>
     <h2>조사 동선</h2>
-    <p>왼쪽 목록에서 방문할 곳에 체크하세요. 좌표가 없는 곳은 선택할 수 없습니다.</p>
-    <p><strong id="target-count"></strong></p>
-    <button id="select-visible">보이는 곳 모두 선택</button>
-    <button id="select-none">선택 해제</button>
-    <h3>출발지</h3>
-    <p id="start-text"></p>
-    <button id="pick-start">지도에서 지정</button>
-    <h3>일정</h3>
-    <p><label>하루 방문 수 <input type="number" id="per-day" min="1" max="20" value="3"></label></p>
-    <p><label><input type="checkbox" id="return-home" checked> 매일 출발지로 돌아오기</label></p>
+    <div class="group">
+      <div class="row">
+        <div><span>출발지</span><small id="start-text"></small></div>
+        <button id="pick-start">지도에서 지정</button>
+      </div>
+      <label class="row"><span>하루 방문 수</span>
+        <input type="number" id="per-day" min="1" max="20" value="3"></label>
+      <label class="row"><span>매일 출발지로 돌아오기</span>
+        <input type="checkbox" id="return-home" class="switch" checked></label>
+    </div>
     <button id="make-plan">방문 순서 추천</button>
-    <button id="save-plan" hidden>일정 엑셀로 저장</button>
     <div id="days"></div>
+    <button id="save-plan" hidden>일정 엑셀로 저장</button>
   </section>
 </main>
-<nav id="tabs" aria-label="화면 전환">
-  <button id="tab-map" aria-pressed="true">지도</button>
-  <button id="tab-list" aria-pressed="false">목록</button>
-</nav>
 <dialog id="name-dialog">
   <form method="dialog">
     <h2 id="name-title"></h2>
