@@ -1,7 +1,7 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
-    planRoute, kakaoLinks, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    planRoute, kakaoLinks, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
@@ -211,10 +211,14 @@
       $('list').append(li);
 
       if (!item.position) continue;
-      const marker = L.circleMarker(item.position, {
-        radius: item === selected ? 13 : 10, color: item === selected ? '#111' : '#fff',
-        weight: item === selected ? 3 : 2, fillOpacity: 1,
-        fillColor: GRADE_COLORS[item['등급']] || NO_GRADE_COLOR,
+      const on = item === selected;
+      const size = on ? 30 : 22;
+      const dot = el('div', undefined, on ? 'dot on' : 'dot');
+      dot.style.setProperty('--c', GRADE_COLORS[item['등급']] || NO_GRADE_COLOR);
+      const marker = L.marker(item.position, {
+        icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
+        // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
+        bubblingMouseEvents: true, zIndexOffset: on ? 400 : 0,
       }).bindTooltip(el('span', item['시설물명'])).on('click', () => select(item, false)).addTo(layer);
       markers.set(item, marker);
       points.push(item.position);
@@ -618,7 +622,7 @@
   function pin(label, color) {
     return L.divIcon({ className: '', iconSize: null,
       html: Object.assign(el('div', label, 'pin'), {
-        style: `background:${color};width:30px;height:22px;transform:translate(-50%,-130%)`,
+        style: `--c:${color};width:32px;height:23px;transform:translate(-50%,-130%)`,
       }) });
   }
 
@@ -632,7 +636,7 @@
     $('make-plan').textContent = targets.size ? `${targets.size}곳 방문 순서 추천` : '목록에서 방문할 곳을 체크하세요';
     $('start-text').textContent = pickingStart ? '지도를 눌러 출발지를 정하세요.'
       : start ? start.map((n) => n.toFixed(5)).join(', ') : '아직 정하지 않았습니다.';
-    if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false }).addTo(routeLayer);
+    if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false, zIndexOffset: 600 }).addTo(routeLayer);
 
     (plan || []).forEach((day, d) => {
       const color = DAY_COLORS[d % DAY_COLORS.length];
@@ -653,7 +657,7 @@
       };
       day.stops.forEach(({ item, km, min }, i) => {
         row(String(i + 1), item['시설물명'], km, min);
-        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color) })
+        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
           .on('click', () => select(item, false)).addTo(routeLayer);
       });
       if (day.backKm) row('↩', '출발지 복귀', day.backKm, day.backMin);
@@ -895,6 +899,115 @@
     data.dirty = false;
     save();
     render(false);
+  });
+
+  // ---- 백업·복원 ----
+  const toDataUrl = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+  // 사진이 많아도 읽을 수 있게 한 줄씩 읽는다
+  async function* readLines(file) {
+    const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
+        yield buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+      }
+    }
+    if (buffer) yield buffer;
+  }
+
+  $('backup').addEventListener('click', async () => {
+    if (!leaveForm()) return;
+    say('백업 파일을 만드는 중입니다…');
+    try {
+      const photos = await Photos.all();
+      const now = new Date();
+      const parts = [JSON.stringify(backupHeader(store, start, photos.length, now.toISOString())) + '\n'];
+      for (const { blob, ...photo } of photos) {
+        parts.push(new Blob([JSON.stringify({ ...photo, data: await toDataUrl(blob) }) + '\n']));
+      }
+      const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+        .map((n) => String(n).padStart(2, '0')).join('-');
+      const link = el('a');
+      link.href = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
+      link.download = `시설물지도_백업_${day}.fmbak`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      say(`백업 파일을 저장했습니다: 프로젝트 ${store.projects.length}개, 사진 ${photos.length}장 (다운로드 폴더)`);
+    } catch (error) {
+      console.error(error);
+      say(`백업하지 못했습니다. (${error.message})`);
+    }
+  });
+
+  async function readBackup(file) {
+    let header = null;
+    const photos = [];
+    for await (const line of readLines(file)) {
+      if (!header) { header = readBackupHeader(line); continue; }
+      const { data: url, ...photo } = JSON.parse(line);
+      if (!String(url).startsWith('data:image/jpeg;base64,') || typeof photo.id !== 'string'
+        || !header.projects.some((p) => inProject(String(photo.facility), p.id))) {
+        throw new Error('백업 파일의 사진 정보가 올바르지 않습니다.');
+      }
+      photos.push({ ...photo, blob: await (await fetch(url)).blob() });
+    }
+    if (!header || photos.length !== header.photoCount) throw new Error('백업 파일이 중간에 잘렸습니다.');
+    return { header, photos };
+  }
+
+  $('restore').addEventListener('change', async (event) => {
+    const [file] = event.target.files;
+    event.target.value = '';
+    if (!file || !leaveForm()) return;
+    say('백업 파일을 읽는 중입니다…');
+    try {
+      const { header, photos } = await readBackup(file);
+      const existing = await Photos.all();
+      const ids = header.projects.map((p) => p.id);
+      const replaced = store.projects.filter((p) => ids.includes(p.id)
+        && (p.rows.length || p.history.length || existing.some((x) => inProject(x.facility, p.id))));
+      const warning = replaced.length
+        ? `\n\n지금 있는 다음 프로젝트는 백업 내용으로 바뀝니다. 되돌릴 수 없습니다.\n`
+          + replaced.map((p) => `· ${p.name} (시설물 ${p.rows.length}곳)`).join('\n')
+        : '';
+      if (!confirm(`${new Date(header.savedAt).toLocaleString('ko-KR')}에 저장한 백업입니다.\n`
+        + `프로젝트 ${header.projects.length}개, 사진 ${photos.length}장을 불러올까요?${warning}`)) {
+        say('불러오기를 취소했습니다.');
+        return;
+      }
+      const next = { currentId: ids.includes(header.currentId) ? header.currentId : ids[0],
+        projects: mergeBackup(store.projects, header.projects) };
+      localStorage.setItem(STORE_KEY, JSON.stringify(next));
+      Object.assign(store, next);
+      if (Array.isArray(header.start) && position(...header.start)) {
+        start = position(...header.start);
+        localStorage.setItem(START_KEY, JSON.stringify(start));
+      }
+      // 새 사진을 모두 넣은 뒤에 예전 사진을 지운다
+      for (const photo of photos) await Photos.put(photo);
+      const kept = new Set(photos.map((p) => p.id));
+      for (const photo of existing) {
+        if (!kept.has(photo.id) && ids.some((id) => inProject(photo.facility, id))) {
+          await Photos.remove(photo.id);
+        }
+      }
+      openProject(store.currentId);
+      say(`백업을 불러왔습니다: 프로젝트 ${header.projects.length}개, 사진 ${photos.length}장`);
+    } catch (error) {
+      console.error(error);
+      say(error instanceof SyntaxError ? '불러오지 못했습니다. 백업 파일이 손상되었거나 중간에 잘렸습니다.'
+        : `불러오지 못했습니다. (${error.message})`);
+    }
   });
 
   $('clear').addEventListener('click', async () => {

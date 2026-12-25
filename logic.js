@@ -301,7 +301,35 @@
     return days;
   }
 
-  const api = { ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
+  // ---- 백업 파일: 첫 줄은 프로젝트 자료, 다음 줄부터 사진 한 장씩 ----
+  const backupHeader = (store, start, photoCount, savedAt) => ({ app: 'facility-map', version: 1,
+    savedAt, currentId: store.currentId, start, photoCount, projects: store.projects });
+
+  function readBackupHeader(line) {
+    let header = null;
+    try { header = JSON.parse(line); } catch { /* 아래에서 알린다 */ }
+    const valid = header && header.app === 'facility-map' && header.version === 1
+      && Array.isArray(header.projects) && header.projects.length
+      && header.projects.every((p) => p && typeof p.id === 'string' && p.id && !p.id.includes(SEPARATOR)
+        && typeof p.name === 'string' && Array.isArray(p.rows) && Array.isArray(p.history));
+    if (!valid) throw new Error('시설물 지도 백업 파일이 아닙니다.');
+    return header;
+  }
+
+  // 같은 프로젝트(id)는 백업 내용으로 바꾸고, 나머지는 그대로 둔다
+  function mergeBackup(projects, incoming) {
+    const result = [...projects];
+    for (const project of incoming) {
+      const at = result.findIndex((p) => p.id === project.id);
+      let name = project.name;
+      while (result.some((p, i) => i !== at && p.name === name)) name += ' (백업)';
+      const next = { ...project, name };
+      if (at < 0) result.push(next); else result[at] = next;
+    }
+    return result;
+  }
+
+  const api = { backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, kakaoLinks, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems };
   if (typeof module !== 'undefined') module.exports = api;
