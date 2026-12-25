@@ -1,7 +1,7 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
-    planRoute, kakaoLinks, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    planRoute, kakaoLinks, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
@@ -121,6 +121,7 @@
     form = null;
     data = next;
     isSample = sample;
+    geoError = '';
     selected = null;
     targets.clear();
     plan = null;
@@ -141,6 +142,8 @@
   function refresh(row) {
     const chosen = new Set([...targets].map((i) => i.row));
     parsed = parseRows(data.rows, data.history);
+    geoError = '';
+    placeByAddress();
     targets.clear();
     for (const item of parsed.items) if (chosen.has(item.row) && item.position) targets.add(item);
     plan = null;
@@ -161,7 +164,96 @@
     return true;
   }
 
+  // ---- 주소로 위치 찾기 ----
+  // 브이월드는 결과를 저장하지 못하게 하므로, 화면을 열 때마다 찾고 메모리에만 둔다
+  const geoCache = new Map();
+  let locating = false;
+  let geoError = '';
+
+  function jsonp(url) {
+    return new Promise((resolve, reject) => {
+      const name = `vworld_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+      const script = document.createElement('script');
+      let timer = 0;
+      const done = () => { clearTimeout(timer); delete window[name]; script.remove(); };
+      const fail = () => { done(); reject(new Error('브이월드에 연결하지 못했습니다.')); };
+      window[name] = (body) => { done(); resolve(body); };
+      script.onerror = fail;
+      timer = setTimeout(fail, 15000);
+      script.src = `${url}&callback=${name}`;
+      document.head.append(script);
+    });
+  }
+
+  async function geocode(address) {
+    const noKey = '위성지도 설정에서 인증키를 넣어 주세요.';
+    for (const type of ['ROAD', 'PARCEL']) {
+      const query = `type=${type}&address=${encodeURIComponent(address)}`;
+      let body;
+      if (isWeb) {
+        if (!webKey()) throw new Error(noKey);
+        body = await jsonp('https://api.vworld.kr/req/address?service=address&request=getcoord&format=json'
+          + `&crs=epsg:4326&key=${encodeURIComponent(webKey())}&${query}`);
+      } else {
+        const response = await fetch(`vworld/geo?${query}`, { signal: AbortSignal.timeout(15000) });
+        if (response.status === 503) throw new Error(noKey);
+        if (!response.ok) throw new Error('브이월드에 연결하지 못했습니다.');
+        body = await response.json();
+      }
+      const found = readGeocode(body);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function placeByAddress() {
+    const wanted = new Set();
+    for (const item of parsed.items) {
+      const address = cleanAddress(item['주소']);
+      if (item.position || !address) continue;
+      const found = geoCache.get(address);
+      if (found) { item.position = found; item.byAddress = true; }
+      else if (found === undefined) wanted.add(address);
+    }
+    if (wanted.size && !locating && !geoError) locate([...wanted]);
+  }
+
+  async function locate(addresses) {
+    locating = true;
+    try {
+      for (const address of addresses) geoCache.set(address, await geocode(address));
+    } catch (error) {
+      console.error(error);
+      geoError = error.message;
+    }
+    locating = false;
+    render(!selected && !form && !routeOpen);
+    if (!form) renderDetail();
+  }
+
+  // 동선용 전체 선택: 목록에 보이고 위치가 있는 곳
+  const selectable = () => filterItems(parsed.items, filters).filter((i) => i.position);
+
+  function updateSelectAll() {
+    const list = selectable();
+    const count = list.filter((i) => targets.has(i)).length;
+    $('select-all-row').hidden = !routeOpen;
+    $('select-all').checked = count > 0 && count === list.length;
+    $('select-all').indeterminate = count > 0 && count < list.length;
+    $('select-all').disabled = !list.length;
+  }
+
+  $('select-all').addEventListener('change', (event) => {
+    for (const item of selectable()) {
+      if (event.target.checked) targets.add(item); else targets.delete(item);
+    }
+    render(false);
+    dropPlan();
+  });
+
   function render(fit) {
+    placeByAddress();
+    updateSelectAll();
     const visible = filterItems(parsed.items, filters);
     layer.clearLayers();
     markers.clear();
@@ -192,7 +284,7 @@
       li.classList.toggle('selected', item === selected);
       const info = el('div');
       info.append(el('div', item['시설물명']));
-      info.append(el('small', item.position ? item['주소'] : '좌표 없음 · ' + item['주소']));
+      info.append(el('small', item.position ? item['주소'] : '위치 없음 · ' + item['주소']));
       if (routeOpen) {
         const check = el('input');
         check.type = 'checkbox';
@@ -202,6 +294,7 @@
         check.addEventListener('click', (event) => event.stopPropagation());
         check.addEventListener('change', () => {
           if (check.checked) targets.add(item); else targets.delete(item);
+          updateSelectAll();
           dropPlan();
         });
         li.append(check);
@@ -228,7 +321,11 @@
     const total = parsed.items.length;
     let message = `전체 ${total}곳 중 ${visible.length}곳, 지도 표시 ${points.length}곳`;
     const missing = visible.length - points.length;
-    if (missing) message += `, 좌표 없음 ${missing}곳`;
+    const byAddress = visible.filter((i) => i.byAddress).length;
+    if (byAddress) message += ` (주소로 찾은 ${byAddress}곳)`;
+    if (missing) message += `, 위치 없음 ${missing}곳`;
+    if (locating) message += ' · 주소로 위치를 찾는 중…';
+    else if (geoError && missing) message += ` · 주소 검색 실패: ${geoError}`;
     if (parsed.skipped) message += `, 시설물명이 없어 제외한 행 ${parsed.skipped}개`;
     if (parsed.duplicates.length) message += `, 이름이 겹치는 시설 ${parsed.duplicates.length}건(이력이 섞일 수 있음)`;
     if (isSample) message += ' · 가상 자료(저장 안 됨)';
@@ -377,6 +474,7 @@
       });
       pick.className = 'wide';
       grid.append(pick);
+      grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
       if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다.', 'hint wide'));
     }
     box.append(grid);
@@ -460,9 +558,13 @@
         .map((c) => [c, selected[c]])));
 
       panel.append(el('h3', '위치'));
-      panel.append(el('p', selected.position
-        ? selected.position.map((n) => n.toFixed(6)).join(', ')
-        : '좌표가 없습니다.'));
+      let where = '좌표가 없습니다.';
+      if (selected.byAddress) where = '주소로 찾은 위치입니다. (좌표는 저장하지 않습니다)';
+      else if (selected.position) where = selected.position.map((n) => n.toFixed(6)).join(', ');
+      else if (geoCache.get(cleanAddress(selected['주소'])) === null) {
+        where = '주소로 위치를 찾지 못했습니다. 주소를 확인하거나 지도에서 지정해 주세요.';
+      }
+      panel.append(el('p', where));
 
       addPhotos(panel, selected);
 
@@ -561,7 +663,8 @@
   // 입력 화면에서 지도로 위치를 고를 때 쓰는 핀
   function startEditing() {
     pickingStart = false;
-    const now = position(form.values['위도'], form.values['경도']);
+    const now = position(form.values['위도'], form.values['경도'])
+      || geoCache.get(cleanAddress(form.values['주소']));
     const at = now ? L.latLng(now) : map.getCenter();
     editing = L.marker(at, { draggable: true, zIndexOffset: 1000 })
       .on('dragend', () => setPosition(editing.getLatLng())).addTo(map);
@@ -741,7 +844,7 @@
   $('save-plan').addEventListener('click', () => {
     const rows = plan.flatMap((day, d) => day.stops.map(({ item, km, min }, i) => ({
       '일자': `${d + 1}일차`, '순서': i + 1, '시설물명': item['시설물명'], '종류': item['종류'],
-      '주소': item['주소'], '위도': item.position[0], '경도': item.position[1],
+      '주소': item['주소'], '위도': item.byAddress ? '' : item.position[0], '경도': item.byAddress ? '' : item.position[1],
       '등급': item['등급'], [day.line ? '이전 지점에서 도로거리(km)' : '이전 지점에서 직선거리(km)']:
         Number(km.toFixed(1)), '운전시간(분)': min === undefined ? '' : Math.round(min),
     })));
@@ -1037,6 +1140,8 @@
       else if (action === 'ok' && value) localStorage.setItem(KEY_KEY, value);
       else return;
       bases['위성지도'].eachLayer((layer) => layer.redraw());
+      geoError = '';
+      render(false);
     });
     for (const [rel, href] of [['manifest', 'manifest.webmanifest'], ['apple-touch-icon', 'icon-192.png']]) {
       const link = el('link');

@@ -329,7 +329,20 @@
     return result;
   }
 
-  const api = { backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
+  // ---- 주소로 위치 찾기 (브이월드 지오코더) ----
+  const cleanAddress = (address) => String(address || '').trim().replace(/\s*(일원|일대)$/, '');
+
+  // 찾으면 [위도, 경도], 없으면 null, 인증키 등의 문제는 오류
+  function readGeocode(body) {
+    const response = body && body.response;
+    if (response && response.status === 'OK') {
+      return position(response.result.point.y, response.result.point.x);
+    }
+    if (response && response.status === 'NOT_FOUND') return null;
+    throw new Error((response && response.error && response.error.text) || '브이월드 응답을 읽지 못했습니다.');
+  }
+
+  const api = { cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, kakaoLinks, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems };
   if (typeof module !== 'undefined') module.exports = api;
