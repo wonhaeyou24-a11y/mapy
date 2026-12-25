@@ -1,0 +1,265 @@
+// 엑셀 행을 시설물 자료로 바꾸고 검색·필터하는 부분 (화면과 분리)
+(function (root) {
+  const COLUMNS = ['시설물명', '종류', '주소', '위도', '경도', '관리주체',
+    '연장(m)', '높이(m)', '형식', '준공연도', '최근점검일', '등급', '주요손상', '조사상태'];
+  const HISTORY_COLUMNS = ['시설물명', '점검일', '점검종류', '등급', '주요손상', '비고'];
+  const HISTORY_SHEET = '점검이력';
+
+  const GRADE_COLORS = { A: '#1b7f3b', B: '#3b82c4', C: '#d99a00', D: '#e8590c', E: '#c92a2a' };
+  const NO_GRADE_COLOR = '#777777';
+
+  // 엑셀 날짜 셀은 Date로 들어온다 (SheetJS는 UTC 기준)
+  function text(v) {
+    if (v === undefined || v === null) return '';
+    if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString().slice(0, 10);
+    return String(v).trim();
+  }
+
+  // 열 이름의 공백을 없애고 값은 모두 글자로 바꾼다. 양식에 없는 열도 남긴다.
+  function cleanRows(rows) {
+    return rows.map((row) => Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [key.replace(/\s/g, ''), text(value)])));
+  }
+
+  function normalizeGrade(value) {
+    const grade = text(value).toUpperCase().replace(/등급$/, '').trim();
+    return GRADE_COLORS[grade] ? grade : '';
+  }
+
+  function coordinate(value, min, max) {
+    const s = text(value);
+    if (s === '') return null;
+    const n = Number(s);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  }
+
+  // 국내 범위를 벗어난 좌표(위도·경도 뒤바뀜 등)는 좌표 없음으로 처리
+  function position(lat, lng) {
+    const a = coordinate(lat, 33, 39);
+    const b = coordinate(lng, 124, 132);
+    return a !== null && b !== null ? [a, b] : null;
+  }
+
+  // item.row는 원본 행을 가리키므로 위치를 고치면 row도 함께 고친다
+  function parseRows(rows, history = []) {
+    const byName = new Map();
+    for (const original of history) {
+      const [record] = cleanRows([original]);
+      // 편집할 때 원본을 찾기 위한 연결 (화면에는 안 나온다)
+      Object.defineProperty(record, 'source', { value: original });
+      const name = record['시설물명'];
+      if (!name) continue;
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(record);
+    }
+    for (const list of byName.values()) {
+      list.sort((a, b) => text(b['점검일']).localeCompare(text(a['점검일'])));
+    }
+
+    const items = [];
+    const seen = new Set();
+    const duplicates = new Set();
+    let skipped = 0;
+    for (const row of rows) {
+      const item = { row };
+      for (const col of COLUMNS) item[col] = text(row[col]);
+      const name = item['시설물명'];
+      if (!name) { skipped++; continue; }
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+      item['등급'] = normalizeGrade(item['등급']);
+      item.position = position(item['위도'], item['경도']);
+      item.history = byName.get(name) || [];
+      items.push(item);
+    }
+    return { items, skipped, duplicates: [...duplicates] };
+  }
+
+  // grades: 보여줄 등급의 Set ('' = 등급없음), 비어 있으면 전체
+  function filterItems(items, { query = '', type = '', grades = new Set() } = {}) {
+    const q = query.trim().toLowerCase();
+    return items.filter((item) =>
+      (!type || item['종류'] === type) &&
+      (!grades.size || grades.has(item['등급'])) &&
+      (!q || ['시설물명', '주소', '관리주체', '형식', '주요손상']
+        .some((col) => item[col].toLowerCase().includes(q))));
+  }
+
+  // 직선거리(km). 좌표는 [위도, 경도]
+  function distance(a, b) {
+    const rad = (d) => d * Math.PI / 180;
+    const h = Math.sin(rad(b[0] - a[0]) / 2) ** 2 +
+      Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(rad(b[1] - a[1]) / 2) ** 2;
+    return 2 * 6371 * Math.asin(Math.sqrt(h));
+  }
+
+  function pathLength(points) {
+    return points.slice(1).reduce((sum, p, i) => sum + distance(points[i], p), 0);
+  }
+
+  // 가까운 곳부터 잇고, 구간을 뒤집어 짧아지면 바꾼다(2-opt). end가 있으면 그곳에서 끝난다.
+  function order(start, items, end) {
+    const rest = [...items];
+    let route = [];
+    let here = start;
+    while (rest.length) {
+      let best = 0;
+      for (let i = 1; i < rest.length; i++) {
+        if (distance(here, rest[i].position) < distance(here, rest[best].position)) best = i;
+      }
+      const [next] = rest.splice(best, 1);
+      route.push(next);
+      here = next.position;
+    }
+    const length = (list) => pathLength(
+      [start, ...list.map((i) => i.position), ...(end ? [end] : [])]);
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let i = 0; i < route.length - 1; i++) {
+        for (let j = i + 1; j < route.length; j++) {
+          const trial = [...route.slice(0, i), ...route.slice(i, j + 1).reverse(), ...route.slice(j + 1)];
+          if (length(trial) < length(route) - 1e-9) { route = trial; improved = true; }
+        }
+      }
+    }
+    return route;
+  }
+
+  // returnHome: 매일 출발지에서 나가 돌아온다. 아니면 전날 마지막 장소에서 이어 간다.
+  function planRoute(start, items, { perDay = 3, returnHome = true } = {}) {
+    const size = Math.max(1, Math.floor(perDay) || 1);
+    const all = order(start, items.filter((i) => i.position), returnHome ? start : null);
+    const days = [];
+    let from = start;
+    for (let i = 0; i < all.length; i += size) {
+      let chunk = all.slice(i, i + size);
+      if (returnHome) chunk = order(start, chunk, start);
+      let here = from;
+      const stops = chunk.map((item) => {
+        const km = distance(here, item.position);
+        here = item.position;
+        return { item, km };
+      });
+      const backKm = returnHome ? distance(here, start) : 0;
+      days.push({ from, stops, backKm, totalKm: stops.reduce((s, x) => s + x.km, backKm) });
+      from = returnHome ? start : here;
+    }
+    return days;
+  }
+
+  // 카카오맵 길찾기 링크는 경유지가 최대 5곳이라, 긴 일정은 여러 링크로 나눈다
+  function kakaoLinks(points) {
+    const part = ({ name, position }) =>
+      `${encodeURIComponent(name.replace(/[,\/\\?#%]/g, ' '))},${position[0]},${position[1]}`;
+    const links = [];
+    for (let i = 0; i < points.length - 1; i += 6) {
+      links.push('https://map.kakao.com/link/by/car/' + points.slice(i, i + 7).map(part).join('/'));
+    }
+    return links;
+  }
+
+  // ---- 프로젝트 ----
+  const DEFAULT_PROJECT = 'default';
+  const newProject = (name, id) => ({ id, name, rows: [], history: [], dirty: false });
+
+  // saved: 프로젝트 저장값, legacy: 프로젝트가 없던 때의 저장값(행 배열 또는 {rows, history})
+  function loadStore(saved, legacy) {
+    if (saved && Array.isArray(saved.projects) && saved.projects.length) {
+      const found = saved.projects.some((p) => p.id === saved.currentId);
+      return { currentId: found ? saved.currentId : saved.projects[0].id, projects: saved.projects };
+    }
+    const first = newProject('기본 프로젝트', DEFAULT_PROJECT);
+    if (Array.isArray(legacy)) first.rows = cleanRows(legacy);
+    else if (legacy && Array.isArray(legacy.rows)) Object.assign(first, legacy);
+    return { currentId: DEFAULT_PROJECT, projects: [first] };
+  }
+
+  // 사진은 시설물명으로 연결한다. 기본 프로젝트는 예전 사진이 이어지도록 이름만 쓴다.
+  const SEPARATOR = '\u001f';
+  const photoKey = (projectId, name) =>
+    (projectId === DEFAULT_PROJECT ? name : projectId + SEPARATOR + name);
+  const inProject = (key, projectId) => (projectId === DEFAULT_PROJECT
+    ? !key.includes(SEPARATOR) : key.startsWith(projectId + SEPARATOR));
+
+  // ---- 편집 ----
+  const nameUsed = (project, name, except) =>
+    project.rows.some((r) => r !== except && text(r['시설물명']) === name);
+
+  // row가 null이면 새 시설물. 문제가 있으면 { error }
+  function saveFacility(project, row, values) {
+    const next = {};
+    for (const col of COLUMNS) next[col] = text(values[col]);
+    const name = next['시설물명'];
+    if (!name) return { error: '시설물명을 입력해 주세요.' };
+    const oldName = row ? text(row['시설물명']) : '';
+    if (name !== oldName && nameUsed(project, name, row)) return { error: '같은 이름의 시설물이 있습니다.' };
+    if ((next['위도'] || next['경도']) && !position(next['위도'], next['경도'])) {
+      return { error: '좌표를 확인해 주세요. 위도 33~39, 경도 124~132이며 둘 다 적거나 둘 다 비웁니다.' };
+    }
+    next['등급'] = normalizeGrade(next['등급']);
+
+    const target = row || {};
+    // 같은 이름이 또 있으면 이력은 남은 쪽에 둔다
+    const moveHistory = oldName && oldName !== name && !nameUsed(project, oldName, row);
+    Object.assign(target, next);
+    if (!row) project.rows.push(target);
+    if (moveHistory) {
+      for (const record of project.history) {
+        if (text(record['시설물명']) === oldName) record['시설물명'] = name;
+      }
+    }
+    project.dirty = true;
+    return { row: target, oldName: moveHistory ? oldName : '', name };
+  }
+
+  // 이력과 사진까지 지워야 하면 removedName을 돌려준다
+  function deleteFacility(project, row) {
+    const name = text(row['시설물명']);
+    const shared = nameUsed(project, name, row);
+    project.rows.splice(project.rows.indexOf(row), 1);
+    if (!shared) project.history = project.history.filter((r) => text(r['시설물명']) !== name);
+    project.dirty = true;
+    return { removedName: shared ? '' : name };
+  }
+
+  function saveHistory(project, record, name, values) {
+    const next = { '시설물명': name };
+    for (const col of HISTORY_COLUMNS.slice(1)) next[col] = text(values[col]);
+    if (!next['점검일'] && !next['점검종류']) return { error: '점검일이나 점검종류를 입력해 주세요.' };
+    next['등급'] = normalizeGrade(next['등급']);
+    if (record) Object.assign(record, next); else project.history.push(next);
+    project.dirty = true;
+    return {};
+  }
+
+  // 시설물과 점검 이력을 한 번에 저장한다. 문제가 있으면 아무것도 바꾸지 않는다.
+  // entries: [{ record(새 이력이면 null), values, changed, removed }]
+  function saveAll(project, row, values, entries) {
+    const filled = (v) => HISTORY_COLUMNS.slice(1).some((c) => text(v[c]));
+    const todo = entries.filter((e) => (e.record ? e.changed || e.removed : !e.removed && filled(e.values)));
+    if (todo.some((e) => !e.removed && !text(e.values['점검일']) && !text(e.values['점검종류']))) {
+      return { error: '점검 이력에는 점검일이나 점검종류를 입력해 주세요.' };
+    }
+    const result = saveFacility(project, row, values);
+    if (result.error) return result;
+    for (const entry of todo) {
+      if (entry.removed) deleteHistory(project, entry.record);
+      // 기존 이력의 시설물명은 saveFacility가 이미 맞춰 두었다
+      else saveHistory(project, entry.record,
+        entry.record ? entry.record['시설물명'] : result.name, entry.values);
+    }
+    return result;
+  }
+
+  function deleteHistory(project, record) {
+    project.history.splice(project.history.indexOf(record), 1);
+    project.dirty = true;
+  }
+
+  const api = { DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
+    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, kakaoLinks, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+    cleanRows, normalizeGrade, position, parseRows, filterItems };
+  if (typeof module !== 'undefined') module.exports = api;
+  else root.Facility = api;
+})(this);

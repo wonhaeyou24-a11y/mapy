@@ -1,0 +1,969 @@
+(function () {
+  const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+    cleanRows, normalizeGrade, position, parseRows, filterItems,
+    planRoute, kakaoLinks, newProject, loadStore, photoKey, inProject,
+    saveAll, deleteFacility } = Facility;
+  const STORE_KEY = 'facility-map-projects';
+  const LEGACY_KEY = 'facility-map-rows';
+  const $ = (id) => document.getElementById(id);
+
+  const map = L.map('map').setView([36.6, 127.8], 7);
+  const streetMap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors',
+  });
+  // 위성지도(브이월드): PC 프로그램(localhost)은 프로그램이 대신 받아 주고,
+  // 웹앱은 등록한 사이트 주소에서 직접 받는다. 웹앱의 키는 이 브라우저에만 저장한다.
+  const isWeb = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const KEY_KEY = 'facility-map-vworld-key';
+  const webKey = () => localStorage.getItem(KEY_KEY) || '';
+  const vworld = (layer) => {
+    const tiles = L.tileLayer(`vworld/${layer}/{z}/{y}/{x}`, {
+      minZoom: 6, maxZoom: 19, attribution: '&copy; 브이월드(국토교통부)',
+    });
+    if (isWeb) {
+      tiles.getTileUrl = (c) => (webKey()
+        ? `https://api.vworld.kr/req/wmts/1.0.0/${encodeURIComponent(webKey())}/`
+          + `${layer === 'sat' ? 'Satellite' : 'Hybrid'}/${c.z}/${c.y}/${c.x}.${layer === 'sat' ? 'jpeg' : 'png'}`
+        : 'data:,');
+    }
+    return tiles;
+  };
+  const satellite = vworld('sat');
+  satellite.on('tileerror', () => {
+    say(isWeb ? '위성지도를 불러오지 못했습니다. [위성지도 설정]의 인증키를 확인해 주세요.'
+      : '위성지도를 불러오지 못했습니다. 시설물지도 실행 창의 [위성지도 설정]을 확인해 주세요.');
+  });
+  const BASE_KEY = 'facility-map-base';
+  const bases = { '일반지도': streetMap, '위성지도': L.layerGroup([satellite, vworld('hyb')]) };
+  bases[localStorage.getItem(BASE_KEY) === '위성지도' ? '위성지도' : '일반지도'].addTo(map);
+  L.control.layers(bases, null, { collapsed: false }).addTo(map);
+  map.on('baselayerchange', (event) => localStorage.setItem(BASE_KEY, event.name));
+  const layer = L.layerGroup().addTo(map);
+
+  // data: 화면에 보이는 프로젝트(가상 자료면 임시 객체). dirty: 엑셀로 내보내지 않은 수정이 있음
+  const readJson = (key) => {
+    try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+  };
+  const store = loadStore(readJson(STORE_KEY), readJson(LEGACY_KEY));
+  const current = () => store.projects.find((p) => p.id === store.currentId);
+  let data = current();
+  // 편집 중인 입력 화면. 다시 그려도 입력값이 남도록 values에 담아 둔다
+  let form = null;
+  let isSample = false;
+  let parsed = parseRows([]);
+  let selected = null;
+  let editing = null;
+  const markers = new Map();
+  const filters = { query: '', type: '', grades: new Set() };
+
+  const START_KEY = 'facility-map-start';
+  const DAY_COLORS = ['#1c5fb8', '#8e24aa', '#00796b', '#ad1457', '#5d4037', '#283593'];
+  const routeLayer = L.layerGroup().addTo(map);
+  const targets = new Set();
+  let routeOpen = false;
+  let pickingStart = false;
+  let plan = null;
+  let start = null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(START_KEY));
+    if (Array.isArray(saved)) start = position(...saved);
+  } catch { /* 저장값이 깨졌으면 출발지 없음 */ }
+
+  // 엑셀 값은 그대로 HTML에 넣지 않고 textContent로만 넣는다
+  function el(tag, content, className) {
+    const node = document.createElement(tag);
+    if (content !== undefined) node.textContent = content;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function button(label, onClick) {
+    const node = el('button', label);
+    node.type = 'button';
+    node.addEventListener('click', onClick);
+    return node;
+  }
+
+  function badge(grade, label) {
+    const node = el('span', label || grade || '-', 'grade');
+    node.style.background = GRADE_COLORS[grade] || NO_GRADE_COLOR;
+    return node;
+  }
+
+  function say(message) { $('status').textContent = message; }
+
+  function save() {
+    if (isSample) return true;
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); return true; }
+    catch { say('브라우저에 저장하지 못했습니다. 엑셀로 내보내 두세요.'); return false; }
+  }
+
+  function fillProjects() {
+    const options = store.projects.map((p) => new Option(p.name, p.id));
+    if (isSample) options.push(new Option('가상 자료 (저장 안 됨)', 'sample'));
+    $('project').replaceChildren(...options);
+    $('project').value = isSample ? 'sample' : store.currentId;
+    $('project-rename').disabled = isSample;
+    $('project-delete').disabled = isSample || store.projects.length < 2;
+  }
+
+  function fillTypes() {
+    const types = [...new Set(parsed.items.map((i) => i['종류']).filter(Boolean))].sort();
+    if (!types.includes(filters.type)) filters.type = '';
+    $('type').replaceChildren(new Option('전체 종류', ''), ...types.map((t) => new Option(t, t)));
+    $('type').value = filters.type;
+  }
+
+  // 다른 자료로 바꿀 때: 필터와 선택을 초기화한다
+  function show(next, sample) {
+    stopEditing();
+    form = null;
+    data = next;
+    isSample = sample;
+    selected = null;
+    targets.clear();
+    plan = null;
+    pickingStart = false;
+    filters.query = '';
+    filters.type = '';
+    filters.grades.clear();
+    $('search').value = '';
+    parsed = parseRows(data.rows, data.history);
+    fillProjects();
+    fillTypes();
+    render(true);
+    renderDetail();
+    renderRoute();
+  }
+
+  // 편집한 뒤: 필터는 두고 다시 읽어 row의 시설물을 선택한다
+  function refresh(row) {
+    const chosen = new Set([...targets].map((i) => i.row));
+    parsed = parseRows(data.rows, data.history);
+    targets.clear();
+    for (const item of parsed.items) if (chosen.has(item.row) && item.position) targets.add(item);
+    plan = null;
+    selected = parsed.items.find((i) => i.row === row) || null;
+    fillTypes();
+    const stored = save();
+    render(false);
+    renderRoute();
+    renderDetail();
+    if (!stored) say('브라우저에 저장하지 못했습니다. 엑셀로 내보내 두세요.');
+  }
+
+  // 입력하던 내용이 있으면 버려도 되는지 묻는다
+  function leaveForm() {
+    if (form && form.changed && !confirm('저장하지 않은 입력이 있습니다. 버릴까요?')) return false;
+    form = null;
+    stopEditing();
+    return true;
+  }
+
+  function render(fit) {
+    const visible = filterItems(parsed.items, filters);
+    layer.clearLayers();
+    markers.clear();
+    $('list').replaceChildren();
+
+    // 등급 버튼의 숫자는 검색어·종류를 반영한다
+    const counts = {};
+    for (const item of filterItems(parsed.items, { ...filters, grades: new Set() })) {
+      counts[item['등급']] = (counts[item['등급']] || 0) + 1;
+    }
+    $('summary').replaceChildren();
+    for (const grade of [...Object.keys(GRADE_COLORS), '']) {
+      if (!counts[grade] && !filters.grades.has(grade)) continue;
+      const chip = button('', () => {
+        if (!filters.grades.delete(grade)) filters.grades.add(grade);
+        refilter();
+      });
+      chip.className = 'chip';
+      chip.setAttribute('aria-pressed', filters.grades.has(grade));
+      chip.classList.toggle('off', filters.grades.size > 0 && !filters.grades.has(grade));
+      chip.append(badge(grade, `${grade || '등급없음'} ${counts[grade] || 0}`));
+      $('summary').append(chip);
+    }
+
+    const points = [];
+    for (const item of visible) {
+      const li = el('li');
+      li.classList.toggle('selected', item === selected);
+      const info = el('div');
+      info.append(el('div', item['시설물명']));
+      info.append(el('small', item.position ? item['주소'] : '좌표 없음 · ' + item['주소']));
+      if (routeOpen) {
+        const check = el('input');
+        check.type = 'checkbox';
+        check.checked = targets.has(item);
+        check.disabled = !item.position;
+        check.setAttribute('aria-label', `${item['시설물명']} 방문 대상`);
+        check.addEventListener('click', (event) => event.stopPropagation());
+        check.addEventListener('change', () => {
+          if (check.checked) targets.add(item); else targets.delete(item);
+          dropPlan();
+        });
+        li.append(check);
+      }
+      li.append(badge(item['등급']), info);
+      li.addEventListener('click', () => select(item, true));
+      $('list').append(li);
+
+      if (!item.position) continue;
+      const marker = L.circleMarker(item.position, {
+        radius: item === selected ? 13 : 10, color: item === selected ? '#111' : '#fff',
+        weight: item === selected ? 3 : 2, fillOpacity: 1,
+        fillColor: GRADE_COLORS[item['등급']] || NO_GRADE_COLOR,
+      }).bindTooltip(el('span', item['시설물명'])).on('click', () => select(item, false)).addTo(layer);
+      markers.set(item, marker);
+      points.push(item.position);
+    }
+    if (fit && points.length) map.fitBounds(points, { padding: [40, 40], maxZoom: 14 });
+
+    const total = parsed.items.length;
+    let message = `전체 ${total}곳 중 ${visible.length}곳, 지도 표시 ${points.length}곳`;
+    const missing = visible.length - points.length;
+    if (missing) message += `, 좌표 없음 ${missing}곳`;
+    if (parsed.skipped) message += `, 시설물명이 없어 제외한 행 ${parsed.skipped}개`;
+    if (parsed.duplicates.length) message += `, 이름이 겹치는 시설 ${parsed.duplicates.length}건(이력이 섞일 수 있음)`;
+    if (isSample) message += ' · 가상 자료(저장 안 됨)';
+    else if (data.dirty) message += ' · 엑셀로 내보내지 않은 수정이 있음';
+    say(total || parsed.skipped ? message : '자료를 올려 주세요.');
+  }
+
+  function refilter() {
+    stopEditing();
+    if (!form && selected && !filterItems([selected], filters).length) selected = null;
+    render(true);
+    renderDetail();
+  }
+
+  function select(item, move) {
+    if (!leaveForm()) return;
+    stopEditing();
+    showView('map');
+    selected = item;
+    routeOpen = false;
+    pickingStart = false;
+    render(false);
+    renderRoute();
+    renderDetail();
+    if (move && item.position) map.setView(item.position, Math.max(map.getZoom(), 14));
+  }
+
+  function table(rows) {
+    const node = el('table');
+    for (const [name, value] of rows) {
+      const tr = el('tr');
+      tr.append(el('th', name), el('td', value));
+      node.append(tr);
+    }
+    return node;
+  }
+
+  function closeDetail() {
+    if (!leaveForm()) return;
+    stopEditing();
+    selected = null;
+    render(false);
+    renderDetail();
+  }
+
+  // item이 없으면 새 시설물. 시설물과 이력을 한 화면에서 고친다
+  function openForm(item) {
+    if (!leaveForm()) return;
+    stopEditing();
+    form = {
+      row: item ? item.row : null,
+      values: item ? Object.fromEntries(COLUMNS.map((c) => [c, item[c]])) : {},
+      entries: (item ? item.history : []).map((record) => ({
+        record: record.source, changed: false, removed: false,
+        values: { ...record, '등급': normalizeGrade(record['등급']) },
+      })),
+      changed: false,
+      error: '',
+    };
+    renderDetail();
+    $('detail').scrollTop = 0;
+  }
+
+  function cancelForm() {
+    form = null;
+    stopEditing();
+    renderDetail();
+  }
+
+  const FIELD_OPTIONS = { '종류': ['옹벽', '절토사면'], '조사상태': ['예정', '완료'],
+    '점검종류': ['정기점검', '정밀점검', '긴급점검', '정밀안전진단'] };
+  const LONG_FIELDS = ['주요손상', '비고'];
+
+  const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
+  // 두 칸씩 놓기 좋은 순서 (저장·엑셀 순서는 COLUMNS 그대로)
+  const FORM_ORDER = ['시설물명', '종류', '등급', '주소', '위도', '경도', '관리주체', '형식',
+    '연장(m)', '높이(m)', '준공연도', '최근점검일', '조사상태', '주요손상'];
+
+  // 기본 항목 + 자료에 이미 있는 값. 엑셀에서 온 다른 값도 고를 수 있다
+  function choices(name, value) {
+    if (name === '등급') return Object.keys(GRADE_COLORS);
+    const used = (name === '점검종류' ? data.history : data.rows).map((r) => r[name]);
+    return [...new Set([...FIELD_OPTIONS[name], ...used, value].filter(Boolean))];
+  }
+
+  function field(name, values, onChange) {
+    const label = el('label', name);
+    let input;
+    if (WIDE_FIELDS.includes(name)) label.className = 'wide';
+    if (name === '등급' || FIELD_OPTIONS[name]) {
+      input = el('select');
+      input.append(new Option(name === '등급' ? '없음' : '선택', ''),
+        ...choices(name, values[name]).map((v) => new Option(v, v)));
+    } else {
+      input = el(LONG_FIELDS.includes(name) ? 'textarea' : 'input');
+      if (input.tagName === 'TEXTAREA') input.rows = 2;
+    }
+    if (['점검일', '최근점검일'].includes(name)) input.placeholder = '2026-05-12';
+    input.name = name;
+    input.value = values[name] || '';
+    input.addEventListener('input', () => {
+      values[name] = input.value;
+      form.changed = true;
+      if (onChange) onChange();
+    });
+    label.append(input);
+    return label;
+  }
+
+  function historyFields(entry, number) {
+    const box = el('fieldset');
+    box.classList.toggle('removed', entry.removed);
+    box.append(el('legend', entry.record ? `이력 ${number}` : '새 이력'));
+    if (entry.removed) {
+      box.append(el('p', '저장하면 삭제됩니다.'), button('삭제 취소', () => {
+        entry.removed = false;
+        renderDetail();
+      }));
+      return box;
+    }
+    const grid = el('div', undefined, 'grid');
+    for (const name of HISTORY_COLUMNS.slice(1)) {
+      grid.append(field(name, entry.values, () => { entry.changed = true; }));
+    }
+    box.append(grid);
+    const del = button('이 이력 삭제', () => {
+      if (entry.record) { entry.removed = true; form.changed = true; }
+      else form.entries.splice(form.entries.indexOf(entry), 1);
+      renderDetail();
+    });
+    del.className = 'danger';
+    box.append(del);
+    return box;
+  }
+
+  function renderForm(panel) {
+    const scroll = panel.dataset.scroll || 0;
+    const box = el('form', undefined, 'edit');
+    box.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+    const grid = el('div', undefined, 'grid');
+    for (const name of FORM_ORDER) {
+      grid.append(field(name, form.values));
+      if (name !== '경도') continue;
+      const pick = button(editing ? '지도 지정 끝내기' : '지도에서 위치 지정', () => {
+        if (editing) stopEditing(); else startEditing();
+        renderDetail();
+      });
+      pick.className = 'wide';
+      grid.append(pick);
+      if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다.', 'hint wide'));
+    }
+    box.append(grid);
+
+    box.append(el('h3', '점검 이력'));
+    box.append(button('+ 이력 추가', () => {
+      form.entries.unshift({ record: null, values: {}, changed: false, removed: false });
+      renderDetail();
+    }));
+    form.entries.forEach((entry, i) => box.append(historyFields(entry, i + 1)));
+
+    const bar = el('div', undefined, 'form-bar');
+    if (form.error) bar.append(el('p', form.error, 'error'));
+    const submit = el('button', '저장');
+    submit.className = 'primary';
+    bar.append(submit, button('취소', cancelForm));
+    if (form.row) {
+      const remove = button('시설물 삭제', removeFacility);
+      remove.className = 'danger';
+      bar.append(remove);
+    }
+    box.append(bar);
+    box.addEventListener('submit', (event) => { event.preventDefault(); submitForm(); });
+    panel.append(box);
+    panel.scrollTop = Number(scroll);
+  }
+
+  async function submitForm() {
+    // 바꾼 것이 없으면 그대로 닫는다
+    if (!form.changed && form.row) { cancelForm(); return; }
+    const temporary = isSample;
+    const projectId = data.id;
+    const result = saveAll(data, form.row, form.values, form.entries);
+    if (result.error) { form.error = result.error; renderDetail(); return; }
+    form = null;
+    stopEditing();
+    // 이름이 바뀌면 사진도 새 이름으로 옮긴다
+    if (result.oldName) {
+      const from = temporary ? result.oldName : photoKey(projectId, result.oldName);
+      const to = temporary ? result.name : photoKey(projectId, result.name);
+      try { await Photos.update((key) => key === from, to, temporary); }
+      catch (error) { console.error(error); say('사진의 시설물명을 바꾸지 못했습니다.'); }
+    }
+    refresh(result.row);
+  }
+
+  async function removeFacility() {
+    const item = selected;
+    if (!confirm(`'${item['시설물명']}' 시설물을 점검 이력·현장사진과 함께 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    const temporary = isSample;
+    const projectId = data.id;
+    form = null;
+    stopEditing();
+    const { removedName } = deleteFacility(data, item.row);
+    targets.delete(item);
+    if (removedName) {
+      const key = temporary ? removedName : photoKey(projectId, removedName);
+      try { await Photos.update((k) => k === key, null, temporary); }
+      catch (error) { console.error(error); say('사진을 지우지 못했습니다.'); }
+    }
+    refresh(null);
+  }
+
+  function renderDetail() {
+    const panel = $('detail');
+    // 입력 화면을 다시 그려도 보던 위치를 유지한다
+    panel.dataset.scroll = panel.querySelector('.edit') ? panel.scrollTop : 0;
+    panel.hidden = !selected && !form;
+    panel.replaceChildren();
+    panel.classList.toggle('editing', !!form);
+    if (form) {
+      renderForm(panel);
+    } else if (selected) {
+      const head = el('div', undefined, 'detail-head');
+      head.append(badge(selected['등급']), el('h2', selected['시설물명']),
+        button('전체 수정', () => openForm(selected)), button('닫기', closeDetail));
+      panel.append(head);
+
+      panel.append(table(COLUMNS
+        .filter((c) => !['시설물명', '위도', '경도', '등급'].includes(c) && selected[c])
+        .map((c) => [c, selected[c]])));
+
+      panel.append(el('h3', '위치'));
+      panel.append(el('p', selected.position
+        ? selected.position.map((n) => n.toFixed(6)).join(', ')
+        : '좌표가 없습니다.'));
+
+      addPhotos(panel, selected);
+
+      panel.append(el('h3', `점검 이력 (${selected.history.length}건)`));
+      if (!selected.history.length) panel.append(el('p', '등록된 이력이 없습니다.'));
+      for (const record of selected.history) {
+        const entry = el('div', undefined, 'history');
+        const title = el('div');
+        title.append(badge(normalizeGrade(record['등급'])),
+          el('strong', ` ${record['점검일'] || '날짜 없음'} ${record['점검종류'] || ''}`));
+        entry.append(title);
+        for (const col of LONG_FIELDS) {
+          if (record[col]) entry.append(el('div', `${col}: ${record[col]}`));
+        }
+        panel.append(entry);
+      }
+    }
+    map.invalidateSize();
+  }
+
+  let photoUrls = [];
+
+  async function addPhotos(panel, item) {
+    const temporary = isSample;
+    const name = item['시설물명'];
+    const key = temporary ? name : photoKey(data.id, name);
+    const box = el('div', undefined, 'photos');
+    const input = el('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.hidden = true;
+    const label = el('label', '사진 추가', 'button');
+    label.append(input);
+    panel.append(el('h3', '현장사진'), box, label);
+
+    const fill = async () => {
+      const photos = await Photos.list(key, temporary);
+      photoUrls.forEach(URL.revokeObjectURL);
+      photoUrls = [];
+      box.replaceChildren();
+      if (!photos.length) box.append(el('span', '등록된 사진이 없습니다.'));
+      for (const photo of photos) {
+        const url = URL.createObjectURL(photo.blob);
+        photoUrls.push(url);
+        const link = el('a');
+        link.href = url;
+        link.target = '_blank';
+        const img = el('img');
+        img.src = url;
+        img.alt = `${name} 현장사진 ${photo.addedAt.slice(0, 10)}`;
+        link.append(img);
+        const wrap = el('div', undefined, 'photo');
+        const del = button('×', () => deletePhoto(photo, temporary).then(fill));
+        del.setAttribute('aria-label', '사진 삭제');
+        wrap.append(link, del);
+        box.append(wrap);
+      }
+    };
+
+    input.addEventListener('change', async () => {
+      const files = [...input.files];
+      input.value = '';
+      let failed = 0;
+      for (const file of files) {
+        try { await Photos.add(key, file, temporary); }
+        catch (error) { console.error(error); failed++; }
+      }
+      if (failed) say(`사진 ${failed}장을 저장하지 못했습니다.`);
+      await fill();
+    });
+
+    try { await fill(); }
+    catch (error) { console.error(error); box.append(el('span', '사진을 불러오지 못했습니다.')); }
+  }
+
+  async function deletePhoto(photo, temporary) {
+    if (!confirm('이 사진을 삭제할까요? 되돌릴 수 없습니다.')) return;
+    if (temporary) { Photos.removeTemporary(photo.id); return; }
+    try {
+      // 팀에 올린 사진은 팀에서도 지워야 다시 내려오지 않는다
+      if (photo.synced && client) {
+        if (!(await client.auth.getSession()).data.session) {
+          say('팀에 올린 사진은 로그인한 뒤 삭제할 수 있습니다.');
+          return;
+        }
+        await Sync.removePhoto(client, photo.id);
+      }
+      await Photos.remove(photo.id);
+    } catch (error) {
+      console.error(error);
+      say('사진을 삭제하지 못했습니다.');
+    }
+  }
+
+  // 입력 화면에서 지도로 위치를 고를 때 쓰는 핀
+  function startEditing() {
+    pickingStart = false;
+    const now = position(form.values['위도'], form.values['경도']);
+    const at = now ? L.latLng(now) : map.getCenter();
+    editing = L.marker(at, { draggable: true, zIndexOffset: 1000 })
+      .on('dragend', () => setPosition(editing.getLatLng())).addTo(map);
+    if (now) map.setView(at, Math.max(map.getZoom(), 16));
+  }
+
+  function stopEditing() {
+    if (editing) editing.remove();
+    editing = null;
+  }
+
+  function setPosition({ lat, lng }) {
+    for (const [name, value] of [['위도', lat], ['경도', lng]]) {
+      form.values[name] = value.toFixed(6);
+      $('detail').querySelector(`[name="${name}"]`).value = form.values[name];
+    }
+    form.changed = true;
+  }
+
+  map.on('click', (event) => {
+    if (editing) { editing.setLatLng(event.latlng); setPosition(event.latlng); return; }
+    if (!pickingStart) return;
+    const next = position(event.latlng.lat.toFixed(6), event.latlng.lng.toFixed(6));
+    if (!next) { say('국내 범위를 벗어난 위치는 출발지로 정할 수 없습니다.'); return; }
+    start = next;
+    pickingStart = false;
+    try { localStorage.setItem(START_KEY, JSON.stringify(start)); } catch { /* 이번만 사용 */ }
+    dropPlan();
+  });
+
+  // 대상·출발지·조건이 바뀌면 이전 추천은 버린다
+  function dropPlan() {
+    plan = null;
+    renderRoute();
+  }
+
+  function pin(label, color) {
+    return L.divIcon({ className: '', iconSize: null,
+      html: Object.assign(el('div', label, 'pin'), {
+        style: `background:${color};width:30px;height:22px;transform:translate(-50%,-130%)`,
+      }) });
+  }
+
+  function renderRoute() {
+    $('route').hidden = !routeOpen;
+    routeLayer.clearLayers();
+    $('days').replaceChildren();
+    $('save-plan').hidden = !plan;
+    if (!routeOpen) { map.invalidateSize(); return; }
+
+    $('target-count').textContent = `선택한 곳: ${targets.size}곳`;
+    $('start-text').textContent = pickingStart ? '지도를 눌러 출발지를 정하세요.'
+      : start ? start.map((n) => n.toFixed(5)).join(', ') : '아직 정하지 않았습니다.';
+    if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false }).addTo(routeLayer);
+
+    (plan || []).forEach((day, d) => {
+      const color = DAY_COLORS[d % DAY_COLORS.length];
+      const box = el('div', undefined, 'day');
+      const title = el('h4', `${d + 1}일차 · 직선 ${day.totalKm.toFixed(1)} km`);
+      title.style.borderColor = color;
+      const stops = el('ol');
+      day.stops.forEach(({ item, km }, i) => {
+        stops.append(el('li', `${item['시설물명']} (${km.toFixed(1)} km)`));
+        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color) })
+          .on('click', () => select(item, false)).addTo(routeLayer);
+      });
+      box.append(title, stops);
+      if (day.backKm) box.append(el('div', `출발지 복귀 ${day.backKm.toFixed(1)} km`));
+
+      const points = [{ name: d && !$('return-home').checked ? '전날 마지막 장소' : '출발지', position: day.from },
+        ...day.stops.map(({ item }) => ({ name: item['시설물명'], position: item.position }))];
+      if ($('return-home').checked) points.push({ name: '출발지', position: start });
+      const links = kakaoLinks(points);
+      links.forEach((url, i) => {
+        const a = el('a', links.length > 1 ? `카카오맵 길찾기 ${i + 1}` : '카카오맵 길찾기');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        box.append(a);
+      });
+      $('days').append(box);
+      L.polyline(points.map((p) => p.position), { color, weight: 3, dashArray: '6 6' }).addTo(routeLayer);
+    });
+    map.invalidateSize();
+  }
+
+  $('route-toggle').addEventListener('click', () => {
+    if (!leaveForm()) return;
+    stopEditing();
+    routeOpen = !routeOpen;
+    pickingStart = false;
+    if (routeOpen) selected = null;
+    render(false);
+    renderDetail();
+    renderRoute();
+  });
+  $('select-visible').addEventListener('click', () => {
+    for (const item of filterItems(parsed.items, filters)) if (item.position) targets.add(item);
+    render(false);
+    dropPlan();
+  });
+  $('select-none').addEventListener('click', () => { targets.clear(); render(false); dropPlan(); });
+  $('pick-start').addEventListener('click', () => { pickingStart = true; renderRoute(); });
+  $('per-day').addEventListener('input', dropPlan);
+  $('return-home').addEventListener('change', dropPlan);
+  $('make-plan').addEventListener('click', () => {
+    if (!targets.size) { say('방문할 곳을 먼저 체크해 주세요.'); return; }
+    if (!start) { say('출발지를 먼저 지정해 주세요.'); return; }
+    plan = planRoute(start, [...targets], {
+      perDay: Number($('per-day').value), returnHome: $('return-home').checked,
+    });
+    renderRoute();
+    map.fitBounds([start, ...[...targets].map((i) => i.position)], { padding: [40, 40], maxZoom: 14 });
+  });
+  $('save-plan').addEventListener('click', () => {
+    const rows = plan.flatMap((day, d) => day.stops.map(({ item, km }, i) => ({
+      '일자': `${d + 1}일차`, '순서': i + 1, '시설물명': item['시설물명'], '종류': item['종류'],
+      '주소': item['주소'], '위도': item.position[0], '경도': item.position[1],
+      '등급': item['등급'], '이전 지점에서 직선거리(km)': Number(km.toFixed(1)),
+    })));
+    const book = XLSX.utils.book_new();
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    sheet['!cols'] = [8, 6, 20, 10, 26, 11, 11, 6, 26].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(book, sheet, '조사일정');
+    XLSX.writeFile(book, '조사일정.xlsx');
+  });
+
+  function buildBook(rows, history) {
+    const book = XLSX.utils.book_new();
+    const add = (name, list, columns) => {
+      const headers = [...new Set([...columns, ...list.flatMap(Object.keys)])];
+      // 좌표는 숫자 셀로 내보낸다
+      const values = list.map((row) => {
+        const copy = { ...row };
+        for (const c of ['위도', '경도']) {
+          if (copy[c] && Number.isFinite(Number(copy[c]))) copy[c] = Number(copy[c]);
+        }
+        return copy;
+      });
+      const sheet = XLSX.utils.json_to_sheet(values, { header: headers });
+      sheet['!cols'] = headers.map((c) => ({ wch: ['주소', '주요손상', '비고'].includes(c) ? 26 : 13 }));
+      XLSX.utils.book_append_sheet(book, sheet, name);
+    };
+    add('시설물', rows, COLUMNS);
+    add(HISTORY_SHEET, history, HISTORY_COLUMNS);
+    return book;
+  }
+
+  function readBook(name, buffer) {
+    // CSV는 UTF-8로 읽어야 한글이 깨지지 않는다
+    const book = /\.csv$/i.test(name)
+      ? XLSX.read(new TextDecoder('utf-8').decode(buffer), { type: 'string', raw: true })
+      : XLSX.read(buffer, { cellDates: true });
+    // 화면 표시 형식이 아니라 셀의 실제 값을 읽는다 (좌표 소수점이 잘리지 않게)
+    const read = (sheet) => (sheet
+      ? cleanRows(XLSX.utils.sheet_to_json(book.Sheets[sheet], { defval: '', raw: true }))
+      : []);
+    return {
+      rows: read(book.SheetNames.find((s) => s !== HISTORY_SHEET)),
+      history: read(book.SheetNames.find((s) => s === HISTORY_SHEET)),
+      dirty: false,
+    };
+  }
+
+  const unsaved = (project) => (project.dirty ? '\n엑셀로 내보내지 않은 수정이 사라집니다.' : '');
+
+  $('file').addEventListener('change', async (event) => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || !leaveForm()) return;
+    try {
+      const next = readBook(file.name, await file.arrayBuffer());
+      if (!parseRows(next.rows).items.length) {
+        say('읽을 시설물이 없습니다. 첫 번째 시트에 "시설물명" 열이 있는지 확인해 주세요.');
+        return;
+      }
+      const project = current();
+      if (project.rows.length && !confirm(
+        `'${project.name}' 프로젝트의 시설물 ${project.rows.length}곳을 파일 내용으로 바꿀까요?${unsaved(project)}`)) return;
+      Object.assign(project, next);
+      show(project, false);
+      save();
+    } catch (error) {
+      console.error(error);
+      say('파일을 읽지 못했습니다.');
+    }
+  });
+
+  // ---- 프로젝트 ----
+  function askName(title, value) {
+    const dialog = $('name-dialog');
+    $('name-title').textContent = title;
+    $('name-input').value = value;
+    dialog.returnValue = '';
+    dialog.showModal();
+    return new Promise((resolve) => dialog.addEventListener('close', () => {
+      const name = $('name-input').value.trim();
+      if (dialog.returnValue !== 'ok' || !name) { resolve(''); return; }
+      if (name !== value && store.projects.some((p) => p.name === name)) {
+        say('같은 이름의 프로젝트가 있습니다.');
+        resolve('');
+        return;
+      }
+      resolve(name);
+    }, { once: true }));
+  }
+
+  function openProject(id) {
+    store.currentId = id;
+    show(current(), false);
+    save();
+  }
+
+  $('project').addEventListener('change', (event) => {
+    const id = event.target.value;
+    if (!leaveForm()) { fillProjects(); return; }
+    if (id !== 'sample') openProject(id);
+  });
+  $('project-new').addEventListener('click', async () => {
+    if (!leaveForm()) return;
+    const name = await askName('새 프로젝트 이름', '');
+    if (!name) return;
+    const project = newProject(name, crypto.randomUUID());
+    store.projects.push(project);
+    openProject(project.id);
+  });
+  $('project-rename').addEventListener('click', async () => {
+    const project = current();
+    const name = await askName('프로젝트 이름 변경', project.name);
+    if (!name) return;
+    project.name = name;
+    save();
+    fillProjects();
+  });
+  $('project-delete').addEventListener('click', async () => {
+    const project = current();
+    if (!confirm(`'${project.name}' 프로젝트를 시설물 ${project.rows.length}곳, 점검 이력, 현장사진과 함께 삭제할까요? 되돌릴 수 없습니다.${unsaved(project)}`)) return;
+    form = null;
+    store.projects.splice(store.projects.indexOf(project), 1);
+    openProject(store.projects[0].id);
+    try { await Photos.update((key) => inProject(key, project.id), null, false); }
+    catch (error) { console.error(error); say('사진을 지우지 못했습니다.'); }
+  });
+
+  $('add-facility').addEventListener('click', () => {
+    routeOpen = false;
+    pickingStart = false;
+    showView('map');
+    renderRoute();
+    render(false);
+    selected = null;
+    openForm(null);
+  });
+
+  $('search').addEventListener('input', (event) => { filters.query = event.target.value; refilter(); });
+  $('type').addEventListener('change', (event) => { filters.type = event.target.value; refilter(); });
+
+  // 가상 자료는 저장하지 않아 실제 프로젝트에 영향이 없다
+  const sampleData = () => ({
+    id: 'sample', name: '가상', rows: cleanRows(SAMPLE_ROWS), history: cleanRows(SAMPLE_HISTORY), dirty: false,
+  });
+  $('sample').addEventListener('click', () => { if (leaveForm()) show(sampleData(), true); });
+
+  $('template').addEventListener('click', () => {
+    const sample = sampleData();
+    XLSX.writeFile(buildBook(sample.rows, sample.history), '시설물목록_양식.xlsx');
+  });
+
+  $('export').addEventListener('click', () => {
+    if (!data.rows.length) { say('내보낼 자료가 없습니다.'); return; }
+    const filename = `${data.name.replace(/[\\/:*?"<>|]/g, '_')}_시설물목록.xlsx`;
+    XLSX.writeFile(buildBook(data.rows, data.history), filename);
+    data.dirty = false;
+    save();
+    render(false);
+  });
+
+  $('clear').addEventListener('click', async () => {
+    if (isSample) { openProject(store.currentId); return; }
+    const project = current();
+    if (!confirm(`'${project.name}' 프로젝트의 시설물·이력·현장사진을 모두 지울까요? 되돌릴 수 없습니다.${unsaved(project)}`)) return;
+    Object.assign(project, { rows: [], history: [], dirty: false });
+    show(project, false);
+    save();
+    try { await Photos.update((key) => inProject(key, project.id), null, false); }
+    catch (error) { console.error(error); say('사진을 지우지 못했습니다.'); }
+  });
+
+  // ---- 웹앱 전용: 위성지도 키, 휴대폰 설치 ----
+  if (isWeb) {
+    $('map-key-open').hidden = false;
+    $('map-key-open').addEventListener('click', () => {
+      $('map-key').value = '';
+      $('map-key').placeholder = webKey() ? '저장됨 (바꿀 때만 입력)' : '';
+      $('map-key-dialog').returnValue = '';
+      $('map-key-dialog').showModal();
+    });
+    $('map-key-dialog').addEventListener('close', () => {
+      const action = $('map-key-dialog').returnValue;
+      const value = $('map-key').value.trim();
+      if (action === 'remove') localStorage.removeItem(KEY_KEY);
+      else if (action === 'ok' && value) localStorage.setItem(KEY_KEY, value);
+      else return;
+      bases['위성지도'].eachLayer((layer) => layer.redraw());
+    });
+    for (const [rel, href] of [['manifest', 'manifest.webmanifest'], ['apple-touch-icon', 'icon-192.png']]) {
+      const link = el('link');
+      link.rel = rel;
+      link.href = href;
+      document.head.append(link);
+    }
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+  }
+
+  function showView(view) {
+    document.body.classList.toggle('view-list', view === 'list');
+    $('tab-map').setAttribute('aria-pressed', view === 'map');
+    $('tab-list').setAttribute('aria-pressed', view === 'list');
+    map.invalidateSize();
+  }
+  // 좁은 화면에서는 도구 버튼을 메뉴로 접는다
+  function setMenu(open) {
+    document.body.classList.toggle('menu-open', open);
+    $('menu').setAttribute('aria-expanded', open);
+    map.invalidateSize();
+  }
+  $('menu').addEventListener('click', () => setMenu(!document.body.classList.contains('menu-open')));
+  document.querySelector('header').addEventListener('click', (event) => {
+    if (event.target.id !== 'menu' && event.target.closest('button, label')) setMenu(false);
+  });
+  $('tab-map').addEventListener('click', () => showView('map'));
+  $('tab-list').addEventListener('click', () => showView('list'));
+
+  // ---- 팀 공유 ----
+  const config = window.TEAM_CONFIG || {};
+  const client = config.url && config.key && window.supabase
+    ? window.supabase.createClient(config.url, config.key) : null;
+  const teamSay = (message) => { $('team-status').textContent = message; };
+
+  async function refreshTeam() {
+    const session = (await client.auth.getSession()).data.session;
+    $('login').hidden = !!session;
+    $('team-actions').hidden = !session;
+    $('team-user').textContent = session ? `${session.user.email} 로그인 중` : '';
+  }
+
+  // 한 번에 하나씩만 실행하고 결과를 창에 알린다
+  async function teamTask(label, task) {
+    const buttons = [...$('team').querySelectorAll('button')];
+    buttons.forEach((b) => { b.disabled = true; });
+    teamSay(`${label} 중…`);
+    try { teamSay(await task()); }
+    catch (error) {
+      console.error(error);
+      teamSay(`${label} 실패: ${error.message || '알 수 없는 오류'}`);
+    } finally { buttons.forEach((b) => { b.disabled = false; }); }
+  }
+
+  if (client) {
+    $('team-open').hidden = false;
+    $('team-open').addEventListener('click', () => { teamSay(''); $('team').showModal(); refreshTeam(); });
+    $('team-close').addEventListener('click', () => $('team').close());
+    $('login').addEventListener('submit', (event) => {
+      event.preventDefault();
+      teamTask('로그인', async () => {
+        const { error } = await client.auth.signInWithPassword(
+          { email: $('email').value, password: $('password').value });
+        $('password').value = '';
+        if (error) throw error;
+        await refreshTeam();
+        return '로그인했습니다.';
+      });
+    });
+    $('team-logout').addEventListener('click', () => teamTask('로그아웃', async () => {
+      await client.auth.signOut();
+      await refreshTeam();
+      return '로그아웃했습니다.';
+    }));
+    $('team-pull').addEventListener('click', () => teamTask('받기', async () => {
+      const remote = await Sync.pull(client);
+      if (!remote) return '팀 자료가 아직 없습니다. 팀원 명단에 등록됐는지도 확인해 주세요.';
+      const project = current();
+      if (!confirm(`'${project.name}' 프로젝트를 팀 자료로 바꿀까요?${unsaved(project)}`)) return '받기를 취소했습니다.';
+      await Sync.syncPhotos(client, Photos);
+      Object.assign(project, { rows: remote.rows, history: remote.history, version: remote.version, dirty: false });
+      show(project, false);
+      save();
+      return `팀 자료 ${remote.rows.length}곳을 받았습니다.`;
+    }));
+    $('team-push').addEventListener('click', () => teamTask('올리기', async () => {
+      if (isSample) return '가상 자료는 팀에 올리지 않습니다.';
+      if (!data.rows.length) return '올릴 자료가 없습니다.';
+      if (!confirm(`팀 자료를 이 화면의 ${data.rows.length}곳으로 바꾸고, 이 기기의 새 현장사진도 올립니다. 계속할까요?`)) return '올리기를 취소했습니다.';
+      const version = await Sync.push(client, data, data.version);
+      if (!version) return '다른 사람이 먼저 올렸습니다. 필요하면 엑셀로 내보낸 뒤 팀 자료를 받아 주세요.';
+      data.version = version;
+      data.dirty = false;
+      save();
+      await Sync.syncPhotos(client, Photos, { upload: true });
+      render(false);
+      renderDetail();
+      return '팀에 올렸습니다.';
+    }));
+  }
+
+  show(current(), false);
+  save();
+})();
