@@ -745,6 +745,20 @@
   const isApple = /iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
+  // 아이폰: 잠시 뒤에도 화면이 그대로면 앱이 없는 것으로 보고 App Store로 간다 (네이버 안내 방식)
+  function openStoreIfMissing() {
+    const clicked = Date.now();
+    const timer = setTimeout(() => {
+      // 앱에 다녀온 뒤 늦게 실행되면 이동하지 않는다
+      if (!document.hidden && Date.now() - clicked < 2000) {
+        location.href = 'https://apps.apple.com/app/id311867728';
+      }
+    }, 1500);
+    const cancel = () => { if (document.hidden) clearTimeout(timer); };
+    document.addEventListener('visibilitychange', cancel, { once: true });
+    window.addEventListener('pagehide', () => clearTimeout(timer), { once: true });
+  }
+
   // 휴대폰은 네이버지도 앱 길찾기, PC는 문서화된 길찾기 주소가 없어 장소 보기
   function naverButtons(box, day, points) {
     const link = (text, href, outside) => {
@@ -753,6 +767,7 @@
       if (outside) { a.target = '_blank'; a.rel = 'noopener'; }
       a.addEventListener('click', (event) => event.stopPropagation());
       box.append(a);
+      return a;
     };
     if (!isAndroid && !isApple) {
       const first = day.stops[0].item;
@@ -761,12 +776,14 @@
       return;
     }
     const routes = naverRoutes(points, location.origin + location.pathname);
-    routes.forEach((route, i) => link(
-      routes.length > 1 ? `네이버지도 길찾기 ${i + 1}` : '네이버지도 길찾기',
-      isAndroid ? `intent://${route}#Intent;scheme=nmap;action=android.intent.action.VIEW;`
-        + 'category=android.intent.category.BROWSABLE;package=com.nhn.android.nmap;end'
-        : `nmap://${route}`));
-    if (isApple) link('네이버지도 앱 설치', 'https://apps.apple.com/app/id311867728', true);
+    routes.forEach((route, i) => {
+      // 안드로이드의 intent 주소는 앱이 없으면 스스로 Play 스토어로 간다
+      const a = link(routes.length > 1 ? `네이버지도 길찾기 ${i + 1}` : '네이버지도 길찾기',
+        isAndroid ? `intent://${route}#Intent;scheme=nmap;action=android.intent.action.VIEW;`
+          + 'category=android.intent.category.BROWSABLE;package=com.nhn.android.nmap;end'
+          : `nmap://${route}`);
+      if (isApple) a.addEventListener('click', openStoreIfMissing);
+    });
   }
 
   const dayPoints = (day, d) => {
@@ -777,9 +794,14 @@
     return points;
   };
 
+  const ROUTE_CREDIT = '경로 OSRM · © OpenStreetMap '
+    + '<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">지도 수정</a>';
+
   // 지도에는 고른 일차의 동선만 그린다
   function drawRoute(fit) {
     routeLayer.clearLayers();
+    map.attributionControl.removeAttribution(ROUTE_CREDIT);
+    if (routeOpen && plan && plan.some((day) => day.line)) map.attributionControl.addAttribution(ROUTE_CREDIT);
     // 일정이 나오면 다른 시설물 점은 숨긴다
     if (routeOpen && plan) map.removeLayer(layer); else layer.addTo(map);
     if (!routeOpen) return;
@@ -844,8 +866,7 @@
     $('route').hidden = !routeOpen;
     $('days').replaceChildren();
     $('day-tabs').replaceChildren();
-    $('route-note').replaceChildren();
-    $('save-plan').hidden = !plan;
+    $('save-plan').disabled = !plan;
     $('replan').hidden = !plan;
     $('day-tabs').hidden = !plan;
     $('route').classList.toggle('results', !!plan);
@@ -894,15 +915,6 @@
       naverButtons(box, day, dayPoints(day, d));
       $('days').append(box);
     });
-    if (plan && plan.some((day) => day.line)) {
-      const note = el('p', '경로: OSRM · © OpenStreetMap 기여자 · 실시간 교통 미반영. ', 'hint');
-      const fix = el('a', '지도 오류 수정');
-      fix.href = 'https://www.openstreetmap.org/fixthemap';
-      fix.target = '_blank';
-      fix.rel = 'noopener';
-      note.append(fix);
-      $('route-note').append(note);
-    }
     markDay();
     drawRoute(false);
     map.invalidateSize();
