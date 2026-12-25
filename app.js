@@ -1,11 +1,12 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
-    cleanRows, normalizeGrade, position, parseRows, filterItems,
-    planRoute, kakaoLinks, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    cleanRows, normalizeGrade, position, parseRows, 
+    planRoute, naverRoutes, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
   const $ = (id) => document.getElementById(id);
+  document.addEventListener('gesturestart', (event) => event.preventDefault());
 
   const map = L.map('map').setView([36.6, 127.8], 7);
   const streetMap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -55,7 +56,6 @@
   let selected = null;
   let editing = null;
   const markers = new Map();
-  const filters = { query: '', type: '', grades: new Set() };
 
   const START_KEY = 'facility-map-start';
   const DAY_COLORS = ['#1c5fb8', '#8e24aa', '#00796b', '#ad1457', '#5d4037', '#283593'];
@@ -108,13 +108,6 @@
     $('project-delete').disabled = isSample || store.projects.length < 2;
   }
 
-  function fillTypes() {
-    const types = [...new Set(parsed.items.map((i) => i['종류']).filter(Boolean))].sort();
-    if (!types.includes(filters.type)) filters.type = '';
-    $('type').replaceChildren(new Option('전체 종류', ''), ...types.map((t) => new Option(t, t)));
-    $('type').value = filters.type;
-  }
-
   // 다른 자료로 바꿀 때: 필터와 선택을 초기화한다
   function show(next, sample) {
     stopEditing();
@@ -126,13 +119,8 @@
     targets.clear();
     plan = null;
     pickingStart = false;
-    filters.query = '';
-    filters.type = '';
-    filters.grades.clear();
-    $('search').value = '';
     parsed = parseRows(data.rows, data.history);
     fillProjects();
-    fillTypes();
     render(true);
     renderDetail();
     renderRoute();
@@ -148,7 +136,6 @@
     for (const item of parsed.items) if (chosen.has(item.row) && item.position) targets.add(item);
     plan = null;
     selected = parsed.items.find((i) => i.row === row) || null;
-    fillTypes();
     const stored = save();
     render(false);
     renderRoute();
@@ -232,7 +219,7 @@
   }
 
   // 동선용 전체 선택: 목록에 보이고 위치가 있는 곳
-  const selectable = () => filterItems(parsed.items, filters).filter((i) => i.position);
+  const selectable = () => parsed.items.filter((i) => i.position);
 
   function updateSelectAll() {
     const list = selectable();
@@ -254,29 +241,10 @@
   function render(fit) {
     placeByAddress();
     updateSelectAll();
-    const visible = filterItems(parsed.items, filters);
+    const visible = parsed.items;
     layer.clearLayers();
     markers.clear();
     $('list').replaceChildren();
-
-    // 등급 버튼의 숫자는 검색어·종류를 반영한다
-    const counts = {};
-    for (const item of filterItems(parsed.items, { ...filters, grades: new Set() })) {
-      counts[item['등급']] = (counts[item['등급']] || 0) + 1;
-    }
-    $('summary').replaceChildren();
-    for (const grade of [...Object.keys(GRADE_COLORS), '']) {
-      if (!counts[grade] && !filters.grades.has(grade)) continue;
-      const chip = button('', () => {
-        if (!filters.grades.delete(grade)) filters.grades.add(grade);
-        refilter();
-      });
-      chip.className = 'chip';
-      chip.setAttribute('aria-pressed', filters.grades.has(grade));
-      chip.classList.toggle('off', filters.grades.size > 0 && !filters.grades.has(grade));
-      chip.append(badge(grade, `${grade || '등급없음'} ${counts[grade] || 0}`));
-      $('summary').append(chip);
-    }
 
     const points = [];
     for (const item of visible) {
@@ -312,7 +280,8 @@
         icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
         // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
         bubblingMouseEvents: true, zIndexOffset: on ? 400 : 0,
-      }).bindTooltip(el('span', item['시설물명'])).on('click', () => select(item, false)).addTo(layer);
+      }).bindTooltip(el('span', item['시설물명']),
+        { permanent: true, direction: 'right', className: 'name-label' }).on('click', () => select(item, false)).addTo(layer);
       markers.set(item, marker);
       points.push(item.position);
     }
@@ -331,13 +300,6 @@
     if (isSample) message += ' · 가상 자료(저장 안 됨)';
     else if (data.dirty) message += ' · 엑셀로 내보내지 않은 수정이 있음';
     say(total || parsed.skipped ? message : '자료를 올려 주세요.');
-  }
-
-  function refilter() {
-    stopEditing();
-    if (!form && selected && !filterItems([selected], filters).length) selected = null;
-    render(true);
-    renderDetail();
   }
 
   function select(item, move) {
@@ -460,6 +422,27 @@
     return box;
   }
 
+  // 주소로 지도를 옮긴다. 정확한 지점은 사용자가 지도를 눌러 정한다(검색 결과는 저장하지 않는다)
+  async function searchAddress() {
+    const target = form;
+    const address = cleanAddress(target.values['주소']);
+    const show = (note) => { if (form === target) { form.note = note; renderDetail(); } };
+    if (!address) { show('주소를 먼저 입력해 주세요.'); return; }
+    show('주소를 찾는 중입니다…');
+    try {
+      const found = geoCache.get(address) || await geocode(address);
+      geoCache.set(address, found);
+      if (form !== target) return;
+      if (!found) { show('주소를 찾지 못했습니다. 도로명이나 지번 주소를 확인해 주세요.'); return; }
+      stopEditing();
+      startEditing(found);
+      show('찾은 곳으로 지도를 옮겼습니다. 지도에서 정확한 지점을 눌러 지정하세요.');
+    } catch (error) {
+      console.error(error);
+      show(`주소 검색 실패: ${error.message}`);
+    }
+  }
+
   function renderForm(panel) {
     const scroll = panel.dataset.scroll || 0;
     const box = el('form', undefined, 'edit');
@@ -467,6 +450,12 @@
     const grid = el('div', undefined, 'grid');
     for (const name of FORM_ORDER) {
       grid.append(field(name, form.values));
+      if (name === '주소') {
+        const search = button('주소 검색으로 위치 찾기', searchAddress);
+        search.className = 'wide';
+        grid.append(search);
+        if (form.note) grid.append(el('div', form.note, 'hint wide'));
+      }
       if (name !== '경도') continue;
       const pick = button(editing ? '지도 지정 끝내기' : '지도에서 위치 지정', () => {
         if (editing) stopEditing(); else startEditing();
@@ -661,9 +650,9 @@
   }
 
   // 입력 화면에서 지도로 위치를 고를 때 쓰는 핀
-  function startEditing() {
+  function startEditing(found) {
     pickingStart = false;
-    const now = position(form.values['위도'], form.values['경도'])
+    const now = found || position(form.values['위도'], form.values['경도'])
       || geoCache.get(cleanAddress(form.values['주소']));
     const at = now ? L.latLng(now) : map.getCenter();
     editing = L.marker(at, { draggable: true, zIndexOffset: 1000 })
@@ -701,6 +690,8 @@
   function dropPlan() {
     planToken++;
     plan = null;
+    activeDay = -1;
+    touched = false;
     renderRoute();
   }
 
@@ -729,59 +720,179 @@
       }) });
   }
 
+  let activeDay = -1; // -1: 모든 일차
+
+  let toastTimer = 0;
+  function toast(message) {
+    $('toast').textContent = message;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2200);
+  }
+
+  async function copyAddress(item) {
+    if (!item['주소']) { toast('등록된 주소가 없습니다.'); return; }
+    try {
+      await navigator.clipboard.writeText(item['주소']);
+      toast(`주소를 복사했습니다: ${item['주소']}`);
+    } catch (error) {
+      console.error(error);
+      toast('주소를 복사하지 못했습니다.');
+    }
+  }
+
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const isApple = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+  // 휴대폰은 네이버지도 앱 길찾기, PC는 문서화된 길찾기 주소가 없어 장소 보기
+  function naverButtons(box, day, points) {
+    const link = (text, href, outside) => {
+      const a = el('a', text);
+      a.href = href;
+      if (outside) { a.target = '_blank'; a.rel = 'noopener'; }
+      a.addEventListener('click', (event) => event.stopPropagation());
+      box.append(a);
+    };
+    if (!isAndroid && !isApple) {
+      const first = day.stops[0].item;
+      link('네이버지도에서 첫 방문지 보기',
+        `https://map.naver.com/p/search/${encodeURIComponent(first['주소'] || first['시설물명'])}`, true);
+      return;
+    }
+    const routes = naverRoutes(points, location.origin + location.pathname);
+    routes.forEach((route, i) => link(
+      routes.length > 1 ? `네이버지도 길찾기 ${i + 1}` : '네이버지도 길찾기',
+      isAndroid ? `intent://${route}#Intent;scheme=nmap;action=android.intent.action.VIEW;`
+        + 'category=android.intent.category.BROWSABLE;package=com.nhn.android.nmap;end'
+        : `nmap://${route}`));
+    if (isApple) link('네이버지도 앱 설치', 'https://apps.apple.com/app/id311867728', true);
+  }
+
+  const dayPoints = (day, d) => {
+    const returnHome = $('return-home').checked;
+    const points = [{ name: d && !returnHome ? '전날 마지막 장소' : '출발지', position: day.from },
+      ...day.stops.map(({ item }) => ({ name: item['시설물명'], position: item.position }))];
+    if (returnHome) points.push({ name: '출발지', position: start });
+    return points;
+  };
+
+  // 지도에는 고른 일차의 동선만 그린다
+  function drawRoute(fit) {
+    routeLayer.clearLayers();
+    // 일정이 나오면 다른 시설물 점은 숨긴다
+    if (routeOpen && plan) map.removeLayer(layer); else layer.addTo(map);
+    if (!routeOpen) return;
+    if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false, zIndexOffset: 600 }).addTo(routeLayer);
+    const bounds = start ? [start] : [];
+    (plan || []).forEach((day, d) => {
+      if (activeDay >= 0 && d !== activeDay) return;
+      const color = DAY_COLORS[d % DAY_COLORS.length];
+      day.stops.forEach(({ item }, i) => {
+        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
+          .bindTooltip(el('span', item['시설물명']),
+            { permanent: true, direction: 'right', offset: [16, -18], className: 'name-label' })
+          .on('click', () => copyAddress(item)).addTo(routeLayer);
+        bounds.push(item.position);
+      });
+      // 도로 경로는 실선, 직선거리는 점선
+      const line = day.line || dayPoints(day, d).map((p) => p.position);
+      L.polyline(line, day.line ? { color, weight: 5, opacity: .8 } : { color, weight: 3, dashArray: '6 6' })
+        .addTo(routeLayer);
+      bounds.push(...line);
+    });
+    if (fit && plan && bounds.length) {
+      map.invalidateSize();
+      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
+    }
+  }
+
+  function markDay() {
+    [...$('day-tabs').children].forEach((tab, i) => tab.setAttribute('aria-selected', i - 1 === activeDay));
+    [...$('days').children].forEach((card, i) => card.classList.toggle('on', i === activeDay));
+  }
+
+  function showDay(d, scroll) {
+    if (scroll && d >= 0) {
+      const card = $('days').children[d];
+      if (window.matchMedia('(max-width: 700px)').matches) {
+        $('days').scrollTo({ left: card.offsetLeft - $('days').firstChild.offsetLeft, behavior: 'smooth' });
+      } else card.scrollIntoView({ block: 'nearest' });
+    }
+    if (d === activeDay) return;
+    activeDay = d;
+    markDay();
+    drawRoute(true);
+  }
+
+  // 옆으로 밀어 넘기면 지도도 그 일차로 바뀐다
+  let swipeTimer = 0;
+  let touched = false;
+  $('days').addEventListener('pointerdown', () => { touched = true; });
+  $('days').addEventListener('touchstart', () => { touched = true; }, { passive: true });
+  $('days').addEventListener('scroll', () => {
+    clearTimeout(swipeTimer);
+    swipeTimer = setTimeout(() => {
+      const box = $('days');
+      if (!touched || box.scrollWidth <= box.clientWidth) return;
+      const step = box.children.length > 1 ? box.children[1].offsetLeft - box.children[0].offsetLeft : 1;
+      showDay(Math.max(0, Math.min(box.children.length - 1, Math.round(box.scrollLeft / step))), false);
+    }, 120);
+  });
+
   function renderRoute() {
     $('route').hidden = !routeOpen;
-    routeLayer.clearLayers();
     $('days').replaceChildren();
+    $('day-tabs').replaceChildren();
+    $('route-note').replaceChildren();
     $('save-plan').hidden = !plan;
-    if (!routeOpen) { map.invalidateSize(); return; }
+    $('replan').hidden = !plan;
+    $('day-tabs').hidden = !plan;
+    $('route').classList.toggle('results', !!plan);
+    if (!routeOpen) { drawRoute(false); map.invalidateSize(); return; }
 
     $('make-plan').textContent = targets.size ? `${targets.size}곳 방문 순서 추천` : '목록에서 방문할 곳을 체크하세요';
     $('start-text').textContent = pickingStart ? '지도를 눌러 출발지를 정하세요.'
       : start ? start.map((n) => n.toFixed(5)).join(', ') : '아직 정하지 않았습니다.';
-    if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false, zIndexOffset: 600 }).addTo(routeLayer);
+    if (plan && activeDay >= plan.length) activeDay = -1;
+
+    if (plan) {
+      ['전체', ...plan.map((_, d) => `${d + 1}일차`)].forEach((name, i) => {
+        const tab = button(name, () => showDay(i - 1, true));
+        tab.setAttribute('role', 'tab');
+        $('day-tabs').append(tab);
+      });
+    }
 
     (plan || []).forEach((day, d) => {
       const color = DAY_COLORS[d % DAY_COLORS.length];
       const box = el('div', undefined, 'day');
       box.style.setProperty('--day', color);
+      box.addEventListener('click', () => showDay(d, false));
       const head = el('div', undefined, 'day-head');
       const total = el('div');
       total.append(el('strong', `${day.totalKm.toFixed(1)} km`),
         el('small', day.line ? `운전 약 ${duration(day.totalMin)}` : '직선거리'));
       head.append(el('h4', `${d + 1}일차`), total);
       const stops = el('ol');
-      const row = (badge, name, km, min) => {
+      const row = (badge, name, km, min, item) => {
         const li = el('li');
-        const info = el('div');
+        const info = el(item ? 'button' : 'div', undefined, 'stop');
         info.append(el('span', name), el('small', leg(km, min)));
+        if (item) {
+          info.type = 'button';
+          info.title = '눌러서 주소 복사';
+          if (item['주소']) info.append(el('small', `${item['주소']} · 복사`, 'address'));
+          info.addEventListener('click', () => copyAddress(item));
+        }
         li.append(el('b', badge), info);
         stops.append(li);
       };
-      day.stops.forEach(({ item, km, min }, i) => {
-        row(String(i + 1), item['시설물명'], km, min);
-        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
-          .on('click', () => select(item, false)).addTo(routeLayer);
-      });
+      day.stops.forEach(({ item, km, min }, i) => row(String(i + 1), item['시설물명'], km, min, item));
       if (day.backKm) row('↩', '출발지 복귀', day.backKm, day.backMin);
       box.append(head, stops);
-
-      const points = [{ name: d && !$('return-home').checked ? '전날 마지막 장소' : '출발지', position: day.from },
-        ...day.stops.map(({ item }) => ({ name: item['시설물명'], position: item.position }))];
-      if ($('return-home').checked) points.push({ name: '출발지', position: start });
-      const links = kakaoLinks(points);
-      links.forEach((url, i) => {
-        const a = el('a', links.length > 1 ? `카카오맵 길찾기 ${i + 1}` : '카카오맵 길찾기');
-        a.href = url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        box.append(a);
-      });
+      naverButtons(box, day, dayPoints(day, d));
       $('days').append(box);
-      // 도로 경로는 실선, 직선거리는 점선
-      L.polyline(day.line || points.map((p) => p.position),
-        day.line ? { color, weight: 5, opacity: .8 } : { color, weight: 3, dashArray: '6 6' })
-        .addTo(routeLayer);
     });
     if (plan && plan.some((day) => day.line)) {
       const note = el('p', '경로: OSRM · © OpenStreetMap 기여자 · 실시간 교통 미반영. ', 'hint');
@@ -790,10 +901,14 @@
       fix.target = '_blank';
       fix.rel = 'noopener';
       note.append(fix);
-      $('days').append(note);
+      $('route-note').append(note);
     }
+    markDay();
+    drawRoute(false);
     map.invalidateSize();
   }
+
+  $('replan').addEventListener('click', dropPlan);
 
   $('route-toggle').addEventListener('click', () => {
     if (!leaveForm()) return;
@@ -836,10 +951,9 @@
     plan = next;
     render(false);
     renderRoute();
-    // 휴대폰에서는 동선창이 작아서 결과가 가려진다
-    if (window.matchMedia('(max-width: 700px)').matches) $('days').scrollIntoView({ block: 'start' });
+    $('route').scrollTop = 0;
     if (problem) say(`도로 경로를 받지 못해 직선거리로 계산했습니다. (${problem})`);
-    map.fitBounds([from, ...chosen.map((i) => i.position)], { padding: [40, 40], maxZoom: 14 });
+    drawRoute(true);
   });
   $('save-plan').addEventListener('click', () => {
     const rows = plan.flatMap((day, d) => day.stops.map(({ item, km, min }, i) => ({
@@ -981,8 +1095,6 @@
     openForm(null);
   });
 
-  $('search').addEventListener('input', (event) => { filters.query = event.target.value; refilter(); });
-  $('type').addEventListener('change', (event) => { filters.type = event.target.value; refilter(); });
 
   // 가상 자료는 저장하지 않아 실제 프로젝트에 영향이 없다
   const sampleData = () => ({

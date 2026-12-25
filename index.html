@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>시설물 지도</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
@@ -48,11 +48,6 @@
 </header>
 <main>
   <aside>
-    <div id="filters">
-      <input type="search" id="search" placeholder="이름·주소·관리주체·손상 검색" aria-label="검색">
-      <select id="type" aria-label="종류"></select>
-    </div>
-    <div id="summary"></div>
     <button id="add-facility">+ 시설물 추가</button>
     <label id="select-all-row" hidden><input type="checkbox" id="select-all"> 전체 선택</label>
     <ul id="list"></ul>
@@ -60,7 +55,10 @@
   <div id="map"></div>
   <section id="detail" aria-label="상세 정보" hidden></section>
   <section id="route" aria-label="조사 동선" hidden>
-    <h2>조사 동선</h2>
+    <div class="route-head">
+      <h2>조사 동선</h2>
+      <button id="replan" hidden>조건 변경</button>
+    </div>
     <div class="group">
       <div class="row">
         <div><span>출발지</span><small id="start-text"></small></div>
@@ -72,10 +70,13 @@
         <input type="checkbox" id="return-home" class="switch" checked></label>
     </div>
     <button id="make-plan">방문 순서 추천</button>
+    <div id="day-tabs" role="tablist" hidden></div>
     <div id="days"></div>
+    <div id="route-note"></div>
     <button id="save-plan" hidden>일정 엑셀로 저장</button>
   </section>
 </main>
+<div id="toast" role="status" hidden></div>
 <dialog id="name-dialog">
   <form method="dialog">
     <h2 id="name-title"></h2>

@@ -149,13 +149,16 @@
     return days;
   }
 
-  // 카카오맵 길찾기 링크는 경유지가 최대 5곳이라, 긴 일정은 여러 링크로 나눈다
-  function kakaoLinks(points) {
-    const part = ({ name, position }) =>
-      `${encodeURIComponent(name.replace(/[,\/\\?#%]/g, ' '))},${position[0]},${position[1]}`;
+  // 네이버지도 앱 길찾기는 경유지가 최대 5곳이라, 긴 일정은 여러 개로 나눈다
+  function naverRoutes(points, appname) {
+    const part = (key, { name, position }) =>
+      `${key}lat=${position[0]}&${key}lng=${position[1]}&${key}name=${encodeURIComponent(name)}`;
     const links = [];
     for (let i = 0; i < points.length - 1; i += 6) {
-      links.push('https://map.kakao.com/link/by/car/' + points.slice(i, i + 7).map(part).join('/'));
+      const chunk = points.slice(i, i + 7);
+      links.push('route/car?' + [part('s', chunk[0]),
+        ...chunk.slice(1, -1).map((p, j) => part(`v${j + 1}`, p)),
+        part('d', chunk[chunk.length - 1]), `appname=${encodeURIComponent(appname)}`].join('&'));
     }
     return links;
   }
@@ -343,7 +346,7 @@
   }
 
   const api = { cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
-    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, kakaoLinks, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, naverRoutes, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Facility = api;
