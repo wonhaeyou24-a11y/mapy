@@ -251,7 +251,7 @@ header, main, aside, #map, #detail, #route { min-width: 0; }
   #map { order: 0; flex: 1; min-height: 0; }
   aside { order: 1; width: auto; height: 42%; flex-shrink: 0; border: 0;
     border-top: 1px solid var(--line); }
-  #add-facility { margin: 0 8px 4px; flex-shrink: 0; }
+  #add-facility { margin: 12px 8px 8px; min-height: 48px; font-size: 16px; flex-shrink: 0; }
   #list { flex: 1; min-height: 0; }
   #list li { min-height: 44px; }
   #list input[type="checkbox"] { width: 22px; height: 22px; }
@@ -272,3 +272,11 @@ header, main, aside, #map, #detail, #route { min-width: 0; }
   /* 16px보다 작으면 입력할 때 휴대폰 화면이 확대된다 */
   input, select, textarea { font-size: 16px !important; }
 }
+
+.leaflet-bar a.fit-all { font-size: 11px; font-weight: 600; }
+#start-search input { flex: 1; min-width: 0; font-size: 16px; }
+
+header #update { background: #ff3b30; border-color: #ff3b30; color: #fff; font-weight: 600; }
+header #update[hidden] { display: none; }
+#version { display: block; padding: 6px 12px; color: var(--sub); font-size: 11px; }
+#version[hidden] { display: none; }

@@ -75,6 +75,98 @@
     return { items, skipped, duplicates: [...duplicates] };
   }
 
+  // ---- 데스크 자료수집 자료 ----
+  // book: { 시트이름: 행 배열 } (열 이름은 cleanRows를 거쳐 공백이 없다)
+  const DESK = { info: '1-1.시설물정보(데스크용)', coords: '1-2.시점·종점좌표',
+    history: '2.점검·진단이력(원문)', damages: '3.전차손상이력' };
+  const sheetKey = (name) => name.replace(/\s/g, '');
+
+  const letterGrade = (value) => {
+    const found = /\(\s*([a-eA-E])\s*\)/.exec(text(value));
+    return found ? found[1].toUpperCase() : normalizeGrade(value);
+  };
+  const firstDate = (value) => {
+    const found = /(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})/.exec(text(value));
+    return found ? `${found[1]}-${found[2].padStart(2, '0')}-${found[3].padStart(2, '0')}` : text(value);
+  };
+  const facilityType = (value) => (/사면|비탈/.test(value) ? '절토사면' : /옹벽|석축/.test(value) ? '옹벽' : '');
+  const topDamages = (rows) => {
+    const counts = new Map();
+    for (const row of rows) {
+      const name = text(row['손상명']);
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, n]) => `${name} ${n}`).join(', ');
+  };
+
+  function deskFacility(values, coords, history, damages) {
+    const name = text(values['시설물명']);
+    const pick = (...keys) => keys.map((k) => text(values[k])).find(Boolean) || '';
+    const gradeKey = Object.keys(values).find((k) => /^(안전)?등급/.test(k));
+    const records = history.map((row) => ({ '시설물명': name,
+      '점검일': firstDate(row['점검기간']), '점검종류': text(row['점검종류']),
+      '등급': letterGrade(row['평가등급'] || row['등급']), '주요손상': '',
+      '비고': text(row['점검결과']) }));
+    // 시점·종점이 모두 있으면 가운데를 지도 위치로 쓴다
+    const points = coords.map((c) => position(c['위도'], c['경도'])).filter(Boolean);
+    const middle = (i) => (points.length
+      ? (points.reduce((sum, p) => sum + p[i], 0) / points.length).toFixed(6) : '');
+    const facility = {
+      '시설물명': name,
+      '종류': facilityType(`${pick('시설물구분', '종류')} ${name}`),
+      '주소': pick('주소', '소재지', '행정구역', '위치'),
+      '위도': middle(0), '경도': middle(1),
+      '관리주체': pick('관리주체'),
+      '연장(m)': pick('연장', '연장(m)'),
+      '높이(m)': pick('지면노출높이', '높이', '높이(m)', '최대높이'),
+      '형식': pick('옹벽형식', '사면형식', '비탈면형식', '형식'),
+      '준공연도': pick('준공년도', '준공연도', '준공').replace(/년$/, ''),
+      '최근점검일': records.map((r) => r['점검일']).filter((d) => /^\d{4}-/.test(d)).sort().pop() || '',
+      '등급': letterGrade(gradeKey ? values[gradeKey] : ''),
+      '주요손상': topDamages(damages),
+      '조사상태': '',
+    };
+    return { facility, records };
+  }
+
+  // 데스크 자료가 아니면 null
+  function fromDesk(book) {
+    const sheets = Object.fromEntries(Object.entries(book).map(([k, v]) => [sheetKey(k), v]));
+    const found = [];
+    if (sheets[DESK.info]) {
+      // 시설물 하나짜리 정리 파일
+      const values = Object.fromEntries(sheets[DESK.info]
+        .map((row) => [sheetKey(text(row['항목'])), row['값']]));
+      found.push(deskFacility(values, sheets[DESK.coords] || [],
+        sheets[DESK.history] || [], sheets[DESK.damages] || []));
+    } else {
+      // 여러 시설물을 모은 총괄 파일
+      const list = sheets['시설물'];
+      if (!list || !list.length || !('시설물' in list[0])) return null;
+      const of = (sheet, name) => (sheets[sheet] || []).filter((row) => text(row['시설물']) === name);
+      for (const row of list) {
+        const name = text(row['시설물']);
+        if (name) found.push(deskFacility({ ...row, '시설물명': name }, [],
+          of('점검이력', name), of('손상현황', name)));
+      }
+    }
+    return { rows: found.map((f) => f.facility).filter((f) => f['시설물명']),
+      history: found.flatMap((f) => (f.facility['시설물명'] ? f.records : [])) };
+  }
+
+  // 전차자료정리 JSON을 정리 파일과 같은 모양으로 바꾼다
+  function deskBookFromJson(data) {
+    if (!data || !data.facility_info) return null;
+    const rows = (list) => cleanRows(Array.isArray(list) ? list : []);
+    const info = { '시설물명': data.facility, ...data.facility_info };
+    return {
+      [DESK.info]: cleanRows(Object.entries(info).map(([k, v]) => ({ '항목': k, '값': v }))),
+      [DESK.coords]: rows(Object.values(data.facility_coords || {})),
+      [DESK.history]: rows(data.inspection_history),
+      [DESK.damages]: rows(data.prior_damages),
+    };
+  }
+
   // grades: 보여줄 등급의 Set ('' = 등급없음), 비어 있으면 전체
   function filterItems(items, { query = '', type = '', grades = new Set() } = {}) {
     const q = query.trim().toLowerCase();
@@ -347,7 +439,8 @@
 
   const api = { cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, naverRoutes, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
-    cleanRows, normalizeGrade, position, parseRows, filterItems };
+    cleanRows, normalizeGrade, position, parseRows, filterItems,
+    fromDesk, deskBookFromJson };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Facility = api;
 })(this);

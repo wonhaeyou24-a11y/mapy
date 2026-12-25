@@ -1,6 +1,6 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
-    cleanRows, normalizeGrade, position, parseRows, 
+    cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
     planRoute, naverRoutes, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
@@ -39,6 +39,19 @@
   const bases = { '일반지도': streetMap, '위성지도': L.layerGroup([satellite, vworld('hyb')]) };
   bases[localStorage.getItem(BASE_KEY) === '위성지도' ? '위성지도' : '일반지도'].addTo(map);
   L.control.layers(bases, null, { collapsed: false }).addTo(map);
+  const fitAll = L.control({ position: 'topleft' });
+  fitAll.onAdd = () => {
+    const box = L.DomUtil.create('div', 'leaflet-bar');
+    const link = L.DomUtil.create('a', 'fit-all', box);
+    link.href = '#';
+    link.textContent = '전체';
+    link.title = '시설물 전체 보기';
+    link.setAttribute('role', 'button');
+    L.DomEvent.disableClickPropagation(box);
+    L.DomEvent.on(link, 'click', (event) => { L.DomEvent.preventDefault(event); showAll(); });
+    return box;
+  };
+  fitAll.addTo(map);
   map.on('baselayerchange', (event) => localStorage.setItem(BASE_KEY, event.name));
   const layer = L.layerGroup().addTo(map);
 
@@ -65,6 +78,8 @@
   let pickingStart = false;
   let plan = null;
   let start = null;
+  // 주소로 찾은 출발지. 브이월드 검색 결과는 저장할 수 없어 이번 실행에만 쓴다
+  let startAddress = '';
   try {
     const saved = JSON.parse(localStorage.getItem(START_KEY));
     if (Array.isArray(saved)) start = position(...saved);
@@ -237,6 +252,14 @@
     render(false);
     dropPlan();
   });
+
+  function showAll() {
+    // 일정이 나와 있으면 전체 일차의 동선을 보여 준다
+    if (routeOpen && plan) { showDay(-1, true); return; }
+    const points = parsed.items.filter((i) => i.position).map((i) => i.position);
+    if (!points.length) { say('지도에 표시할 시설물이 없습니다.'); return; }
+    map.fitBounds(points, { padding: [40, 40], maxZoom: 14 });
+  }
 
   function render(fit) {
     placeByAddress();
@@ -679,6 +702,7 @@
     const next = position(event.latlng.lat.toFixed(6), event.latlng.lng.toFixed(6));
     if (!next) { say('국내 범위를 벗어난 위치는 출발지로 정할 수 없습니다.'); return; }
     start = next;
+    startAddress = '';
     pickingStart = false;
     try { localStorage.setItem(START_KEY, JSON.stringify(start)); } catch { /* 이번만 사용 */ }
     dropPlan();
@@ -874,6 +898,7 @@
 
     $('make-plan').textContent = targets.size ? `${targets.size}곳 방문 순서 추천` : '목록에서 방문할 곳을 체크하세요';
     $('start-text').textContent = pickingStart ? '지도를 눌러 출발지를 정하세요.'
+      : startAddress ? `${startAddress} (이번에만 사용)`
       : start ? start.map((n) => n.toFixed(5)).join(', ') : '아직 정하지 않았습니다.';
     if (plan && activeDay >= plan.length) activeDay = -1;
 
@@ -933,6 +958,28 @@
     renderRoute();
   });
   $('pick-start').addEventListener('click', () => { pickingStart = true; renderRoute(); });
+  $('start-search').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const address = cleanAddress($('start-address').value);
+    if (!address) { say('출발지 주소를 입력해 주세요.'); return; }
+    say('주소를 찾는 중…');
+    try {
+      const found = geoCache.get(address) || await geocode(address);
+      if (!found) { say('주소를 찾지 못했습니다. 도로명이나 지번까지 입력해 주세요.'); return; }
+      geoCache.set(address, found);
+      start = found;
+      startAddress = address;
+      pickingStart = false;
+      $('start-address').value = '';
+      $('start-address').blur();
+      dropPlan();
+      map.setView(found, 14);
+      say(`출발지를 정했습니다: ${address}`);
+    } catch (error) {
+      console.error(error);
+      say(`주소 검색 실패: ${error.message}`);
+    }
+  });
   $('per-day').addEventListener('input', dropPlan);
   $('return-home').addEventListener('change', dropPlan);
   $('make-plan').addEventListener('click', async () => {
@@ -1003,6 +1050,10 @@
   }
 
   function readBook(name, buffer) {
+    if (/\.json$/i.test(name)) {
+      const desk = deskBookFromJson(JSON.parse(new TextDecoder('utf-8').decode(buffer).replace(/^\uFEFF/, '')));
+      return desk ? { ...fromDesk(desk), dirty: true } : { rows: [], history: [] };
+    }
     // CSV는 UTF-8로 읽어야 한글이 깨지지 않는다
     const book = /\.csv$/i.test(name)
       ? XLSX.read(new TextDecoder('utf-8').decode(buffer), { type: 'string', raw: true })
@@ -1011,6 +1062,8 @@
     const read = (sheet) => (sheet
       ? cleanRows(XLSX.utils.sheet_to_json(book.Sheets[sheet], { defval: '', raw: true }))
       : []);
+    const desk = fromDesk(Object.fromEntries(book.SheetNames.map((s) => [s, read(s)])));
+    if (desk) return { ...desk, dirty: true };
     return {
       rows: read(book.SheetNames.find((s) => s !== HISTORY_SHEET)),
       history: read(book.SheetNames.find((s) => s === HISTORY_SHEET)),
@@ -1021,13 +1074,24 @@
   const unsaved = (project) => (project.dirty ? '\n엑셀로 내보내지 않은 수정이 사라집니다.' : '');
 
   $('file').addEventListener('change', async (event) => {
-    const file = event.target.files[0];
+    const chosen = [...event.target.files];
     event.target.value = '';
-    if (!file || !leaveForm()) return;
+    if (!chosen.length || !leaveForm()) return;
     try {
-      const next = readBook(file.name, await file.arrayBuffer());
-      if (!parseRows(next.rows).items.length) {
-        say('읽을 시설물이 없습니다. 첫 번째 시트에 "시설물명" 열이 있는지 확인해 주세요.');
+      const next = { rows: [], history: [], dirty: false };
+      const unread = [];
+      for (const file of chosen) {
+        const part = readBook(file.name, await file.arrayBuffer());
+        if (!parseRows(part.rows).items.length) { unread.push(file.name); continue; }
+        next.rows.push(...part.rows);
+        next.history.push(...part.history);
+        next.dirty = next.dirty || part.dirty;
+      }
+      if (unread.length) {
+        alert(`시설물을 읽지 못한 파일 ${unread.length}개\n${unread.join('\n')}`);
+      }
+      if (!next.rows.length) {
+        say('읽을 시설물이 없습니다. 첫 번째 시트에 "시설물명" 열이 있거나 데스크 자료수집 자료여야 합니다.');
         return;
       }
       const project = current();
@@ -1158,7 +1222,7 @@
     try {
       const photos = await Photos.all();
       const now = new Date();
-      const parts = [JSON.stringify(backupHeader(store, start, photos.length, now.toISOString())) + '\n'];
+      const parts = [JSON.stringify(backupHeader(store, startAddress ? null : start, photos.length, now.toISOString())) + '\n'];
       for (const { blob, ...photo } of photos) {
         parts.push(new Blob([JSON.stringify({ ...photo, data: await toDataUrl(blob) }) + '\n']));
       }
@@ -1218,6 +1282,7 @@
       Object.assign(store, next);
       if (Array.isArray(header.start) && position(...header.start)) {
         start = position(...header.start);
+        startAddress = '';
         localStorage.setItem(START_KEY, JSON.stringify(start));
       }
       // 새 사진을 모두 넣은 뒤에 예전 사진을 지운다
@@ -1274,6 +1339,44 @@
     alert(`위성지도 연결 실패\n\n${reason}\n\n저장된 인증키 길이: ${key.length}자`);
   }
 
+  // 게시할 때 index.html에 적은 버전과 서버의 최신 버전이 다르면 업데이트 버튼을 보여 준다
+  function watchUpdate() {
+    const mine = document.querySelector('meta[name="app-version"]')?.content;
+    if (!mine) return;
+    $('version').textContent = `버전 ${mine}`;
+    $('version').hidden = false;
+    const check = async () => {
+      try {
+        const response = await fetch('version.json', { cache: 'no-store' });
+        if (!response.ok) return;
+        const latest = (await response.json()).version;
+        $('update').hidden = !latest || latest === mine;
+      } catch { /* 인터넷이 끊기면 다음에 확인 */ }
+    };
+    $('update').addEventListener('click', async () => {
+      if (!leaveForm()) return;
+      try {
+        // 저장해 둔 화면을 새로 받은 뒤 다시 연다. 시설물 자료는 그대로 남는다
+        for (const url of ['./', 'index.html']) {
+          const response = await fetch(url, { cache: 'reload' });
+          if (!response.ok) throw new Error(`${url} ${response.status}`);
+        }
+        sessionStorage.setItem('facility-map-updated', '1');
+        location.reload();
+      } catch (error) {
+        console.error(error);
+        say('업데이트하지 못했습니다. 인터넷 연결을 확인해 주세요.');
+      }
+    });
+    if (sessionStorage.getItem('facility-map-updated')) {
+      sessionStorage.removeItem('facility-map-updated');
+      toast(`업데이트했습니다. 버전 ${mine}`);
+    }
+    check();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    setInterval(check, 10 * 60 * 1000);
+  }
+
   if (isWeb) {
     $('map-key-open').hidden = false;
     $('map-key-open').addEventListener('click', () => {
@@ -1302,6 +1405,7 @@
       document.head.append(link);
     }
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+    watchUpdate();
   }
 
   // 상단 묶음 메뉴: 하나만 열고, 고르거나 바깥을 누르거나 Esc면 닫는다
