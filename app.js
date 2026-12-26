@@ -52,6 +52,26 @@
     return box;
   };
   fitAll.addTo(map);
+  let hereBox = null;
+  const hereControl = L.control({ position: 'topleft' });
+  hereControl.onAdd = () => {
+    hereBox = L.DomUtil.create('div', 'leaflet-bar here-box');
+    hereBox.hidden = true;
+    const link = L.DomUtil.create('a', 'here', hereBox);
+    link.href = '#';
+    link.textContent = '◎';
+    link.title = '내 위치';
+    link.setAttribute('role', 'button');
+    link.setAttribute('aria-label', '내 위치');
+    L.DomEvent.disableClickPropagation(hereBox);
+    L.DomEvent.on(link, 'click', (event) => {
+      L.DomEvent.preventDefault(event);
+      if (editing) placeHere(); else if (pickingStart) startHere();
+    });
+    return hereBox;
+  };
+  hereControl.addTo(map);
+  const updateHere = () => { hereBox.hidden = !(editing || pickingStart); };
   // 휴대폰에서는 지도 출처 표시가 지도를 가려 화면 맨 아래로 옮긴다
   const narrow = window.matchMedia('(max-width: 700px)');
   const placeCredit = () => (narrow.matches ? $('map-credit')
@@ -399,7 +419,7 @@
   }
 
   const FIELD_OPTIONS = { '종류': ['옹벽', '절토사면'], '조사상태': ['예정', '완료'],
-    '점검종류': ['정기점검', '정밀점검', '긴급점검', '정밀안전진단'] };
+    '점검종류': ['정밀안전점검', '성능평가', '정기안전점검'] };
   const LONG_FIELDS = ['주요손상', '비고'];
 
   const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
@@ -410,7 +430,8 @@
   // 기본 항목 + 자료에 이미 있는 값. 엑셀에서 온 다른 값도 고를 수 있다
   function choices(name, value) {
     if (name === '등급') return Object.keys(GRADE_COLORS);
-    const used = (name === '점검종류' ? data.history : data.rows).map((r) => r[name]);
+    // 점검종류는 정해 둔 것만 고른다. 예전에 적힌 다른 종류는 그 이력에서만 그대로 보인다
+    const used = name === '점검종류' ? [] : data.rows.map((r) => r[name]);
     return [...new Set([...FIELD_OPTIONS[name], ...used, value].filter(Boolean))];
   }
 
@@ -488,7 +509,9 @@
   function renderForm(panel) {
     const scroll = panel.dataset.scroll || 0;
     const box = el('form', undefined, 'edit');
-    box.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+    const head = el('div', undefined, 'form-head');
+    head.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+    box.append(head);
     const grid = el('div', undefined, 'grid');
     for (const name of FORM_ORDER) {
       grid.append(field(name, form.values));
@@ -499,37 +522,38 @@
         if (form.note) grid.append(el('div', form.note, 'hint wide'));
       }
       if (name !== '경도') continue;
-      const pick = button(editing ? '지도 지정 끝내기' : '지도에서 위치 지정', () => {
-        if (editing) stopEditing(); else startEditing();
+      const pick = button(editing ? '위치 지정 끝내기' : '위치 지정', () => {
+        if (editing) { stopEditing(); renderDetail(); return; }
+        // 위치가 아직 없을 때만 바로 내 위치를 잡는다 (있는 좌표는 덮어쓰지 않는다)
+        const known = position(form.values['위도'], form.values['경도'])
+          || geoCache.get(cleanAddress(form.values['주소']));
+        startEditing();
         renderDetail();
+        if (!known) placeHere();
       });
       pick.className = 'wide';
-      const here = button('내 위치로 지정', placeHere);
-      here.className = 'wide';
-      grid.append(pick, here);
+      grid.append(pick);
       grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
-      if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다.', 'hint wide'));
+      if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다. ◎는 내 위치입니다.', 'hint wide'));
     }
     box.append(grid);
 
-    box.append(el('h3', '점검 이력'));
+    box.append(el('h3', '전차 점검 이력'));
     box.append(button('+ 이력 추가', () => {
       form.entries.unshift({ record: null, values: {}, changed: false, removed: false });
       renderDetail();
     }));
     form.entries.forEach((entry, i) => box.append(historyFields(entry, i + 1)));
 
-    const bar = el('div', undefined, 'form-bar');
-    if (form.error) bar.append(el('p', form.error, 'error'));
-    const submit = el('button', '저장');
-    submit.className = 'primary';
-    bar.append(submit, button('취소', cancelForm));
     if (form.row) {
       const remove = button('시설물 삭제', removeFacility);
       remove.className = 'danger';
-      bar.append(remove);
+      head.append(remove);
     }
-    box.append(bar);
+    const submit = el('button', '저장');
+    submit.className = 'primary';
+    head.append(button('취소', cancelForm), submit);
+    if (form.error) head.append(el('p', form.error, 'error'));
     box.addEventListener('submit', (event) => { event.preventDefault(); submitForm(); });
     panel.append(box);
     panel.scrollTop = Number(scroll);
@@ -601,7 +625,7 @@
 
       addPhotos(panel, selected);
 
-      panel.append(el('h3', `점검 이력 (${selected.history.length}건)`));
+      panel.append(el('h3', `전차 점검 이력 (${selected.history.length}건)`));
       if (!selected.history.length) panel.append(el('p', '등록된 이력이 없습니다.'));
       for (const record of selected.history) {
         const entry = el('div', undefined, 'history');
@@ -710,10 +734,12 @@
   async function placeHere() {
     const target = form;
     const note = (message) => { if (form === target) { form.note = message; renderDetail(); } };
+    const before = `${target.values['위도']},${target.values['경도']}`;
     note('현재 위치를 찾는 중입니다…');
     try {
       const { at, accuracy } = await myPosition();
-      if (form !== target) return;
+      // 기다리는 동안 지도를 눌러 정했으면 그대로 둔다
+      if (form !== target || !editing || before !== `${target.values['위도']},${target.values['경도']}`) return;
       stopEditing();
       startEditing(at);
       renderDetail();
@@ -734,11 +760,13 @@
     editing = L.marker(at, { draggable: true, zIndexOffset: 1000 })
       .on('dragend', () => setPosition(editing.getLatLng())).addTo(map);
     if (now) map.setView(at, Math.max(map.getZoom(), 16));
+    updateHere();
   }
 
   function stopEditing() {
     if (editing) editing.remove();
     editing = null;
+    updateHere();
   }
 
   function setPosition({ lat, lng }) {
@@ -1038,6 +1066,8 @@
     $('replan').hidden = !plan;
     $('day-tabs').hidden = !plan;
     $('route').classList.toggle('results', !!plan);
+    updateHere();
+    $('pick-start').textContent = pickingStart ? '지정 끝내기' : '위치 지정';
     if (!routeOpen) { drawRoute(false); map.invalidateSize(); return; }
 
     $('make-plan').textContent = targets.size ? `${targets.size}곳 방문 순서 추천` : '목록에서 방문할 곳을 체크하세요';
@@ -1114,22 +1144,28 @@
     renderDetail();
     renderRoute();
   });
-  $('pick-start').addEventListener('click', () => { pickingStart = true; renderRoute(); });
-  $('my-start').addEventListener('click', async () => {
+  // 현재 위치를 출발지로. 기다리는 동안 지도를 눌렀거나 지정을 끝냈으면 버린다
+  async function startHere() {
     say('현재 위치를 찾는 중입니다…');
     try {
       const { at, accuracy } = await myPosition();
+      if (!pickingStart) return;
       start = at;
       startAddress = '';
-      pickingStart = false;
       try { localStorage.setItem(START_KEY, JSON.stringify(start)); } catch { /* 이번만 사용 */ }
       dropPlan();
-      map.setView(at, 14);
-      say(`내 위치를 출발지로 정했습니다. (오차 약 ${accuracy}m)`);
+      map.setView(at, 16);
+      say(`내 위치를 출발지로 정했습니다(오차 약 ${accuracy}m). 지도를 눌러 고칠 수 있습니다.`);
     } catch (error) {
       console.error(error);
-      say(error.message);
+      say(`${error.message} 지도를 눌러 지정해 주세요.`);
     }
+  }
+
+  $('pick-start').addEventListener('click', () => {
+    pickingStart = !pickingStart;
+    renderRoute();
+    if (pickingStart && !start) startHere();
   });
   $('start-search').addEventListener('submit', async (event) => {
     event.preventDefault();

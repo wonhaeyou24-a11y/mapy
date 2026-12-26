@@ -77,7 +77,6 @@ button:disabled { opacity: .5; cursor: default; }
 #detail button.danger { color: #c92a2a; }
 .edit fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 10px 0; padding: 4px 8px 8px; }
 .edit fieldset.removed { background: #fdf0f0; }
-.form-bar { position: sticky; bottom: -12px; background: #fff; border-top: 1px solid #ddd; padding: 8px 0 12px; }
 #detail button.primary { background: #1c5fb8; border-color: #1c5fb8; color: #fff; }
 .detail-head button { white-space: nowrap; padding: 4px 8px; }
 /* ---- 맥(macOS) 스타일 ---- */
@@ -151,9 +150,15 @@ aside { background: var(--sidebar); border-right: 1px solid var(--line); }
 .edit input:focus, .edit select:focus, .edit textarea:focus, dialog input:focus {
   outline: 3px solid rgba(0, 122, 255, .45); }
 .edit fieldset { border: 1px solid var(--line); border-radius: 10px; }
-.form-bar { background: #fbfbfd; border-top-color: var(--line); bottom: -14px; }
 #detail button.primary, dialog button[value="ok"] { background: var(--accent); color: #fff; }
 #detail button.danger { color: var(--danger); }
+
+/* 수정 화면 머리: 제목 옆에 삭제·취소·저장. 내려 봐도 위에 남는다 */
+.form-head { position: sticky; top: -14px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 6px; margin-bottom: 8px; padding: 8px 0; background: #fbfbfd; border-bottom: 1px solid var(--line); }
+#detail .form-head h2 { margin: 0 auto 0 0; white-space: nowrap; }
+#detail .form-head button { min-height: 32px; margin: 0; padding: 4px 11px; white-space: nowrap; }
+#detail .form-head .error { flex-basis: 100%; margin: 0; }
 
 /* 대화상자와 지도 위 도구 */
 dialog { border: 0; border-radius: 12px; padding: 20px; background: #f6f6f8;
@@ -250,17 +255,6 @@ header, main, aside, #map, #detail, #route { min-width: 0; }
   header .menu { position: static; }
   header .menu .items { left: auto; right: 8px; top: 44px; max-width: calc(100vw - 16px); min-width: 220px; }
   header .menu .items > * { min-height: 44px; }
-  /* 저장·취소 줄은 화면 아래에 묻히지 않게 위에 둔다 */
-  #detail .edit { display: flex; flex-direction: column; }
-  #detail .edit h2 { order: -2; }
-  #detail .edit .form-bar { order: -1; top: -14px; bottom: auto; z-index: 5; display: flex; flex-wrap: wrap;
-    gap: 6px; margin-bottom: 8px; padding: 8px 0; border-top: 0; border-bottom: 1px solid var(--line); }
-  /* 맥 대화상자처럼: 삭제는 왼쪽, 취소와 저장은 오른쪽 */
-  #detail .edit .form-bar button { min-height: 34px; margin: 0; padding: 4px 16px; }
-  #detail .edit .form-bar { justify-content: flex-end; align-items: center; }
-  #detail .edit .form-bar .danger { order: -1; margin-right: auto; }
-  #detail .edit .form-bar .primary { order: 1; }
-  #detail .edit .form-bar .error { flex-basis: 100%; margin: 0; }
   /* 상세창을 보는 동안에는 동선창을 접는다 */
   main:has(#detail:not([hidden])) #route { display: none; }
   #project { flex: 1; min-width: 0; min-height: 34px; }
@@ -321,4 +315,6 @@ header #update[hidden] { display: none; }
   font: inherit; font-size: 12px !important; font-weight: 600; color: var(--day);
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%236e6e73' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E") no-repeat right 8px center, var(--fill); }
 #route .day .move-day option { color: var(--text); }
-#start-buttons { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+/* 위치를 정하는 동안에만 지도에 나오는 내 위치 버튼 */
+.leaflet-bar a.here { font-size: 18px; color: var(--accent); }
+.leaflet-control.here-box[hidden] { display: none; }

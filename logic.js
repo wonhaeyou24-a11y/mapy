@@ -99,6 +99,21 @@
     return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, n]) => `${name} ${n}`).join(', ');
   };
 
+  // 전차 이력만: 정밀안전점검·성능평가가 있으면 그것을, 없으면 정기안전점검을. 종류별 최근 한 건
+  function previousOnly(records) {
+    const latest = new Map();
+    for (const record of records) {
+      const kind = record['점검종류'].replace(/\s/g, '');
+      const type = /성능평가/.test(kind) ? '성능평가' : /정밀(안전)?점검/.test(kind) ? '정밀안전점검'
+        : /정기(안전)?점검/.test(kind) ? '정기안전점검' : '';
+      if (type && (!latest.has(type) || record['점검일'] > latest.get(type)['점검일'])) {
+        latest.set(type, { ...record, '점검종류': type });
+      }
+    }
+    if (latest.size > 1) latest.delete('정기안전점검');
+    return [...latest.values()];
+  }
+
   function deskFacility(values, coords, history, damages) {
     const name = text(values['시설물명']);
     const pick = (...keys) => keys.map((k) => text(values[k])).find(Boolean) || '';
@@ -126,7 +141,7 @@
       '주요손상': topDamages(damages),
       '조사상태': '',
     };
-    return { facility, records };
+    return { facility, records: previousOnly(records) };
   }
 
   // 데스크 자료가 아니면 null
