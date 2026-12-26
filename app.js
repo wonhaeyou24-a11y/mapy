@@ -1,7 +1,7 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
-    planRoute, planDays, naverRoutes, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    planRoute, planDays, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
@@ -423,9 +423,13 @@
   const LONG_FIELDS = ['주요손상', '비고'];
 
   const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
-  // 두 칸씩 놓기 좋은 순서 (저장·엑셀 순서는 COLUMNS 그대로)
-  const FORM_ORDER = ['시설물명', '종류', '등급', '주소', '위도', '경도', '관리주체', '형식',
-    '연장(m)', '높이(m)', '준공연도', '최근점검일', '조사상태', '주요손상'];
+  // 수정 화면의 칸 구성 (저장·엑셀 순서는 COLUMNS 그대로). 마지막 칸은 점검 이력
+  const FORM_PAGES = [
+    ['기본', ['시설물명', '종류', '등급', '관리주체', '조사상태']],
+    ['위치', ['주소', '위도', '경도']],
+    ['제원', ['형식', '준공연도', '연장(m)', '높이(m)', '최근점검일', '주요손상']],
+    ['이력', []],
+  ];
 
   // 기본 항목 + 자료에 이미 있는 값. 엑셀에서 온 다른 값도 고를 수 있다
   function choices(name, value) {
@@ -507,43 +511,66 @@
   }
 
   function renderForm(panel) {
-    const scroll = panel.dataset.scroll || 0;
     const box = el('form', undefined, 'edit');
     const head = el('div', undefined, 'form-head');
     head.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
-    box.append(head);
-    const grid = el('div', undefined, 'grid');
-    for (const name of FORM_ORDER) {
-      grid.append(field(name, form.values));
-      if (name === '주소') {
-        const search = button('주소 검색으로 위치 찾기', searchAddress);
-        search.className = 'wide';
-        grid.append(search);
-        if (form.note) grid.append(el('div', form.note, 'hint wide'));
-      }
-      if (name !== '경도') continue;
-      const pick = button(editing ? '위치 지정 끝내기' : '위치 지정', () => {
-        if (editing) { stopEditing(); renderDetail(); return; }
-        // 위치가 아직 없을 때만 바로 내 위치를 잡는다 (있는 좌표는 덮어쓰지 않는다)
-        const known = position(form.values['위도'], form.values['경도'])
-          || geoCache.get(cleanAddress(form.values['주소']));
-        startEditing();
-        renderDetail();
-        if (!known) placeHere();
-      });
-      pick.className = 'wide';
-      grid.append(pick);
-      grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
-      if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다. ◎는 내 위치입니다.', 'hint wide'));
-    }
-    box.append(grid);
+    const tabs = el('div', undefined, 'form-tabs');
+    tabs.setAttribute('role', 'tablist');
+    const pages = el('div', undefined, 'pages');
+    box.append(head, tabs, pages);
+    // 다시 그려도 보던 칸과 높이를 유지한다
+    const target = form;
+    target.page = target.page || 0;
+    target.tops = target.tops || [];
+    const mark = () => [...tabs.children].forEach((tab, i) => tab.setAttribute('aria-selected', i === target.page));
+    const left = (i) => pages.children[i].offsetLeft - pages.children[0].offsetLeft;
 
-    box.append(el('h3', '전차 점검 이력'));
-    box.append(button('+ 이력 추가', () => {
+    FORM_PAGES.forEach(([title, names], index) => {
+      const tab = button(title, () => {
+        target.page = index;
+        mark();
+        pages.scrollTo({ left: left(index), behavior: 'smooth' });
+      });
+      tab.setAttribute('role', 'tab');
+      tabs.append(tab);
+      const page = el('div', undefined, 'page');
+      page.addEventListener('scroll', () => { target.tops[index] = page.scrollTop; });
+      pages.append(page);
+      if (!names.length) return;
+      const grid = el('div', undefined, 'grid');
+      for (const name of names) {
+        grid.append(field(name, form.values));
+        if (name === '주소') {
+          const search = button('주소 검색으로 위치 찾기', searchAddress);
+          search.className = 'wide';
+          grid.append(search);
+          if (form.note) grid.append(el('div', form.note, 'hint wide'));
+        }
+        if (name !== '경도') continue;
+        const pick = button(editing ? '위치 지정 끝내기' : '위치 지정', () => {
+          if (editing) { stopEditing(); renderDetail(); return; }
+          // 위치가 아직 없을 때만 바로 내 위치를 잡는다 (있는 좌표는 덮어쓰지 않는다)
+          const known = position(form.values['위도'], form.values['경도'])
+            || geoCache.get(cleanAddress(form.values['주소']));
+          startEditing();
+          renderDetail();
+          if (!known) placeHere();
+        });
+        pick.className = 'wide';
+        grid.append(pick);
+        grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
+        if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다. ◎는 내 위치입니다.', 'hint wide'));
+      }
+      page.append(grid);
+    });
+
+    const history = pages.lastChild;
+    history.append(el('h3', '전차 점검 이력'));
+    history.append(button('+ 이력 추가', () => {
       form.entries.unshift({ record: null, values: {}, changed: false, removed: false });
       renderDetail();
     }));
-    form.entries.forEach((entry, i) => box.append(historyFields(entry, i + 1)));
+    form.entries.forEach((entry, i) => history.append(historyFields(entry, i + 1)));
 
     if (form.row) {
       const remove = button('시설물 삭제', removeFacility);
@@ -556,7 +583,19 @@
     if (form.error) head.append(el('p', form.error, 'error'));
     box.addEventListener('submit', (event) => { event.preventDefault(); submitForm(); });
     panel.append(box);
-    panel.scrollTop = Number(scroll);
+    pages.scrollLeft = left(target.page);
+    [...pages.children].forEach((page, i) => { page.scrollTop = target.tops[i] || 0; });
+    mark();
+    // 옆으로 밀어 넘기면 위의 탭도 따라간다
+    let timer = 0;
+    pages.addEventListener('scroll', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!pages.clientWidth) return;
+        target.page = Math.max(0, Math.min(FORM_PAGES.length - 1, Math.round(pages.scrollLeft / left(1))));
+        mark();
+      }, 120);
+    });
   }
 
   async function submitForm() {
@@ -565,7 +604,13 @@
     const temporary = isSample;
     const projectId = data.id;
     const result = saveAll(data, form.row, form.values, form.entries);
-    if (result.error) { form.error = result.error; renderDetail(); return; }
+    if (result.error) {
+      // 고쳐야 할 칸을 펼친다
+      form.error = result.error;
+      form.page = /좌표/.test(result.error) ? 1 : /이력/.test(result.error) ? 3 : 0;
+      renderDetail();
+      return;
+    }
     form = null;
     stopEditing();
     // 이름이 바뀌면 사진도 새 이름으로 옮긴다
@@ -622,6 +667,7 @@
         where = '주소로 위치를 찾지 못했습니다. 주소를 확인하거나 지도에서 지정해 주세요.';
       }
       panel.append(el('p', where));
+      if (phone && selected.position) panel.append(navButton(selected));
 
       addPhotos(panel, selected);
 
@@ -858,18 +904,47 @@
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
   // 아이폰: 잠시 뒤에도 화면이 그대로면 앱이 없는 것으로 보고 App Store로 간다 (네이버 안내 방식)
-  function openStoreIfMissing() {
+  function openStoreIfMissing(store = NAV_APPS.naver.store) {
     const clicked = Date.now();
     const timer = setTimeout(() => {
       // 앱에 다녀온 뒤 늦게 실행되면 이동하지 않는다
       if (!document.hidden && Date.now() - clicked < 2000) {
-        location.href = 'https://apps.apple.com/app/id311867728';
+        location.href = `https://apps.apple.com/app/id${store}`;
       }
     }, 1500);
     const cancel = () => { if (document.hidden) clearTimeout(timer); };
     document.addEventListener('visibilitychange', cancel, { once: true });
     window.addEventListener('pagehide', () => clearTimeout(timer), { once: true });
   }
+
+  const NAV_KEY = 'facility-map-nav';
+  let navApp = NAV_APPS[localStorage.getItem(NAV_KEY)] ? localStorage.getItem(NAV_KEY) : 'naver';
+  const phone = isAndroid || isApple;
+
+  function navButton(item) {
+    const a = el('a', '길찾기', 'go');
+    a.href = navLink(navApp, { name: item['시설물명'], position: item.position },
+      location.origin + location.pathname, isAndroid);
+    a.setAttribute('aria-label', `${item['시설물명']} ${NAV_APPS[navApp].label} 길찾기`);
+    const { store } = NAV_APPS[navApp];
+    a.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (isApple) openStoreIfMissing(store);
+    });
+    return a;
+  }
+
+  $('nav-app').addEventListener('click', (event) => {
+    const { app } = event.target.dataset;
+    if (!app) return;
+    navApp = app;
+    try { localStorage.setItem(NAV_KEY, app); } catch { /* 이번만 사용 */ }
+    const scroll = $('days').scrollLeft;
+    renderRoute();
+    touched = false;
+    $('days').scrollLeft = scroll;
+    renderDetail();
+  });
 
   // 휴대폰은 네이버지도 앱 길찾기, PC는 문서화된 길찾기 주소가 없어 장소 보기
   function naverButtons(box, day, points) {
@@ -887,14 +962,16 @@
         `https://map.naver.com/p/search/${encodeURIComponent(first['주소'] || first['시설물명'])}`, true);
       return;
     }
-    const routes = naverRoutes(points, location.origin + location.pathname);
+    // 첫 지점(출발지·전날 마지막 장소)은 빼고 넘겨 현재 위치에서 길을 찾게 한다
+    if (navApp !== 'naver') return;
+    const routes = naverRoutes(points.slice(1), location.origin + location.pathname);
     routes.forEach((route, i) => {
       // 안드로이드의 intent 주소는 앱이 없으면 스스로 Play 스토어로 간다
-      const a = link(routes.length > 1 ? `네이버지도 길찾기 ${i + 1}` : '네이버지도 길찾기',
+      const a = link(routes.length > 1 ? `하루 경로 한번에 ${i + 1}` : '하루 경로 한번에 (네이버지도)',
         isAndroid ? `intent://${route}#Intent;scheme=nmap;action=android.intent.action.VIEW;`
           + 'category=android.intent.category.BROWSABLE;package=com.nhn.android.nmap;end'
           : `nmap://${route}`);
-      if (isApple) a.addEventListener('click', openStoreIfMissing);
+      if (isApple) a.addEventListener('click', () => openStoreIfMissing());
     });
   }
 
@@ -1065,6 +1142,8 @@
     $('save-plan').disabled = !plan;
     $('replan').hidden = !plan;
     $('day-tabs').hidden = !plan;
+    $('nav-app').hidden = !plan || !phone;
+    for (const b of $('nav-app').querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.app === navApp);
     $('route').classList.toggle('results', !!plan);
     updateHere();
     $('pick-start').textContent = pickingStart ? '지정 끝내기' : '위치 지정';
@@ -1116,7 +1195,10 @@
           move.value = d;
           move.addEventListener('click', (event) => event.stopPropagation());
           move.addEventListener('change', () => moveStop(item, d, Number(move.value)));
-          li.append(move);
+          const side = el('div', undefined, 'side');
+          side.append(move);
+          if (phone) side.append(navButton(item));
+          li.append(side);
         }
         stops.append(li);
       };
@@ -1427,29 +1509,86 @@
     if (buffer) yield buffer;
   }
 
+  // 첫 줄은 프로젝트, 그다음은 사진 한 장씩
+  async function backupParts(projects, photos, currentId, startAt, shared) {
+    const header = backupHeader({ currentId, projects }, startAt, photos.length, new Date().toISOString());
+    const parts = [JSON.stringify(shared ? { ...header, shared: true } : header) + '\n'];
+    for (const { blob, ...photo } of photos) {
+      parts.push(new Blob([JSON.stringify({ ...photo, data: await toDataUrl(blob) }) + '\n']));
+    }
+    return parts;
+  }
+
+  const today = () => {
+    const now = new Date();
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  };
+
+  function download(file, name) {
+    const link = el('a');
+    link.href = URL.createObjectURL(file);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+
   $('backup').addEventListener('click', async () => {
     if (!leaveForm()) return;
     say('백업 파일을 만드는 중입니다…');
     try {
       const photos = await Photos.all();
-      const now = new Date();
-      const parts = [JSON.stringify(backupHeader(store, startAddress ? null : start, photos.length, now.toISOString())) + '\n'];
-      for (const { blob, ...photo } of photos) {
-        parts.push(new Blob([JSON.stringify({ ...photo, data: await toDataUrl(blob) }) + '\n']));
-      }
-      const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-        .map((n) => String(n).padStart(2, '0')).join('-');
-      const link = el('a');
-      link.href = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
-      link.download = `시설물지도_백업_${day}.fmbak`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      const parts = await backupParts(store.projects, photos, store.currentId, startAddress ? null : start);
+      download(new Blob(parts, { type: 'application/octet-stream' }), `시설물지도_백업_${today()}.fmbak`);
       say(`백업 파일을 저장했습니다: 프로젝트 ${store.projects.length}개, 사진 ${photos.length}장 (다운로드 폴더)`);
     } catch (error) {
       console.error(error);
       say(`백업하지 못했습니다. (${error.message})`);
     }
   });
+
+  // ---- 프로젝트 하나를 다른 폰으로 ----
+  let shareFile = null;
+  $('project-share').addEventListener('click', async () => {
+    if (!leaveForm()) return;
+    if (isSample) { say('가상 자료는 보낼 수 없습니다. 프로젝트를 선택해 주세요.'); return; }
+    let project = current();
+    if (!project.rows.length) { say('보낼 시설물이 없습니다.'); return; }
+    say('보낼 파일을 만드는 중입니다…');
+    try {
+      let photos = (await Photos.all()).filter((p) => inProject(p.facility, project.id));
+      if (project.id === 'default') {
+        if (!project.shareId) { project.shareId = crypto.randomUUID(); save(); }
+        ({ project, photos } = moveProject(project, photos, project.shareId));
+      }
+      const parts = await backupParts([project], photos, project.id, null, true);
+      // 안드로이드 공유창은 정해진 파일 종류만 받으므로 글 파일(.txt)로 만든다
+      const safe = project.name.replace(/[\\/:*?"<>|]/g, '_');
+      shareFile = new File(parts, `시설물지도_${safe}_${today()}.txt`, { type: 'text/plain' });
+      $('share-info').textContent = `'${project.name}' 시설물 ${project.rows.length}곳, 사진 ${photos.length}장 `
+        + `(${(shareFile.size / 1048576).toFixed(1)}MB)`;
+      $('share-send').hidden = !(navigator.canShare && navigator.canShare({ files: [shareFile] }));
+      $('share-box').showModal();
+      say('');
+    } catch (error) {
+      console.error(error);
+      say(`보낼 파일을 만들지 못했습니다. (${error.message})`);
+    }
+  });
+  // 공유창은 누른 직후에만 열리므로 파일을 만든 뒤 따로 누르게 한다
+  $('share-send').addEventListener('click', async () => {
+    try {
+      await navigator.share({ files: [shareFile] });
+      $('share-box').close();
+    } catch (error) {
+      if (error.name !== 'AbortError') $('share-info').textContent = '보내지 못했습니다. 파일로 저장해 보내 주세요.';
+    }
+  });
+  $('share-save').addEventListener('click', () => {
+    download(shareFile, shareFile.name);
+    $('share-box').close();
+    say(`파일을 저장했습니다: ${shareFile.name} (다운로드 폴더)`);
+  });
+  $('share-close').addEventListener('click', () => $('share-box').close());
 
   async function readBackup(file) {
     let header = null;
@@ -1473,22 +1612,30 @@
     if (!file || !leaveForm()) return;
     say('백업 파일을 읽는 중입니다…');
     try {
-      const { header, photos } = await readBackup(file);
+      let { header, photos } = await readBackup(file);
+      const home = store.projects.find((p) => p.id === 'default' && p.shareId);
+      const back = home && header.projects.find((p) => p.id === home.shareId);
+      if (back) {
+        const moved = moveProject(back, photos.filter((p) => inProject(p.facility, back.id)), 'default');
+        photos = [...photos.filter((p) => !inProject(p.facility, back.id)), ...moved.photos];
+        header = { ...header, currentId: header.currentId === back.id ? 'default' : header.currentId,
+          projects: header.projects.map((p) => (p === back ? { ...moved.project, shareId: home.shareId } : p)) };
+      }
       const existing = await Photos.all();
       const ids = header.projects.map((p) => p.id);
       const replaced = store.projects.filter((p) => ids.includes(p.id)
         && (p.rows.length || p.history.length || existing.some((x) => inProject(x.facility, p.id))));
       const warning = replaced.length
-        ? `\n\n지금 있는 다음 프로젝트는 백업 내용으로 바뀝니다. 되돌릴 수 없습니다.\n`
+        ? `\n\n지금 있는 다음 프로젝트는 파일 내용으로 바뀝니다. 되돌릴 수 없습니다.\n`
           + replaced.map((p) => `· ${p.name} (시설물 ${p.rows.length}곳)`).join('\n')
         : '';
-      if (!confirm(`${new Date(header.savedAt).toLocaleString('ko-KR')}에 저장한 백업입니다.\n`
+      if (!confirm(`${new Date(header.savedAt).toLocaleString('ko-KR')}에 ${header.shared ? '보낸 프로젝트' : '저장한 백업'}입니다.\n`
         + `프로젝트 ${header.projects.length}개, 사진 ${photos.length}장을 불러올까요?${warning}`)) {
         say('불러오기를 취소했습니다.');
         return;
       }
       const next = { currentId: ids.includes(header.currentId) ? header.currentId : ids[0],
-        projects: mergeBackup(store.projects, header.projects) };
+        projects: mergeBackup(store.projects, header.projects, header.shared ? ' (받음)' : undefined) };
       localStorage.setItem(STORE_KEY, JSON.stringify(next));
       Object.assign(store, next);
       if (Array.isArray(header.start) && position(...header.start)) {
@@ -1505,7 +1652,7 @@
         }
       }
       openProject(store.currentId);
-      say(`백업을 불러왔습니다: 프로젝트 ${header.projects.length}개, 사진 ${photos.length}장`);
+      say(`${header.shared ? '받은 프로젝트를 열었습니다' : '백업을 불러왔습니다'}: 프로젝트 ${header.projects.length}개, 사진 ${photos.length}장`);
     } catch (error) {
       console.error(error);
       say(error instanceof SyntaxError ? '불러오지 못했습니다. 백업 파일이 손상되었거나 중간에 잘렸습니다.'

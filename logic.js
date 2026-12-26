@@ -272,18 +272,34 @@
     });
   }
 
-  // 네이버지도 앱 길찾기는 경유지가 최대 5곳이라, 긴 일정은 여러 개로 나눈다
-  function naverRoutes(points, appname) {
+  // 네이버지도 앱 길찾기. 출발지(slat·slng)를 빼면 앱이 현재 위치에서 출발한다.
+  // 경유 5곳 + 도착 1곳까지라 긴 일정은 여러 개로 나눈다
+  function naverRoutes(stops, appname) {
     const part = (key, { name, position }) =>
       `${key}lat=${position[0]}&${key}lng=${position[1]}&${key}name=${encodeURIComponent(name)}`;
     const links = [];
-    for (let i = 0; i < points.length - 1; i += 6) {
-      const chunk = points.slice(i, i + 7);
-      links.push('route/car?' + [part('s', chunk[0]),
-        ...chunk.slice(1, -1).map((p, j) => part(`v${j + 1}`, p)),
+    for (let i = 0; i < stops.length; i += 6) {
+      const chunk = stops.slice(i, i + 6);
+      links.push('route/car?' + [...chunk.slice(0, -1).map((p, j) => part(`v${j + 1}`, p)),
         part('d', chunk[chunk.length - 1]), `appname=${encodeURIComponent(appname)}`].join('&'));
     }
     return links;
+  }
+
+  // 한 곳 길찾기: 현재 위치에서 목적지까지. 티맵 주소 형식은 공식 문서가 없는 널리 쓰이는 방식이다
+  const NAV_APPS = {
+    naver: { label: '네이버지도', scheme: 'nmap', package: 'com.nhn.android.nmap', store: '311867728' },
+    tmap: { label: '티맵', scheme: 'tmap', package: 'com.skt.tmap.ku', store: '431589174' },
+  };
+  function navLink(app, { name, position }, appname, android) {
+    const { scheme, package: id } = NAV_APPS[app];
+    const title = encodeURIComponent(name);
+    const path = app === 'tmap'
+      ? `route?goalname=${title}&goalx=${position[1]}&goaly=${position[0]}`
+      : `route/car?dlat=${position[0]}&dlng=${position[1]}&dname=${title}&appname=${encodeURIComponent(appname)}`;
+    // 안드로이드의 intent 주소는 앱이 없으면 스스로 Play 스토어로 간다
+    return android ? `intent://${path}#Intent;scheme=${scheme};action=android.intent.action.VIEW;`
+      + `category=android.intent.category.BROWSABLE;package=${id};end` : `${scheme}://${path}`;
   }
 
   // ---- 프로젝트 ----
@@ -443,16 +459,24 @@
   }
 
   // 같은 프로젝트(id)는 백업 내용으로 바꾸고, 나머지는 그대로 둔다
-  function mergeBackup(projects, incoming) {
+  function mergeBackup(projects, incoming, suffix = ' (백업)') {
     const result = [...projects];
     for (const project of incoming) {
       const at = result.findIndex((p) => p.id === project.id);
       let name = project.name;
-      while (result.some((p, i) => i !== at && p.name === name)) name += ' (백업)';
+      while (result.some((p, i) => i !== at && p.name === name)) name += suffix;
       const next = { ...project, name };
       if (at < 0) result.push(next); else result[at] = next;
     }
     return result;
+  }
+
+  // 프로젝트 id를 바꾼 사본 (사진의 시설물 열쇠도 함께). 기기마다 있는 '기본 프로젝트'를 보낼 때,
+  // 받는 쪽의 기본 프로젝트를 덮어쓰지 않게 하고 되돌려 받으면 원래 자리로 돌린다
+  function moveProject(project, photos, id) {
+    const name = (key) => (project.id === DEFAULT_PROJECT ? key : key.slice(project.id.length + 1));
+    const { shareId, ...rest } = project;
+    return { project: { ...rest, id }, photos: photos.map((p) => ({ ...p, facility: photoKey(id, name(p.facility)) })) };
   }
 
   // ---- 주소로 위치 찾기 (브이월드 지오코더) ----
@@ -468,8 +492,8 @@
     throw new Error((response && response.error && response.error.text) || '브이월드 응답을 읽지 못했습니다.');
   }
 
-  const api = { cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
-    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, naverRoutes, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+  const api = { moveProject, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
+    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, naverRoutes, navLink, NAV_APPS, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
     fromDesk, deskBookFromJson };
   if (typeof module !== 'undefined') module.exports = api;

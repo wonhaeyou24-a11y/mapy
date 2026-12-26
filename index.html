@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-<meta name="app-version" content="2026-12-26 09:57">
+<meta name="app-version" content="2026-12-26 10:22">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>시설물 지도</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=7ec842aa14">
+<link rel="stylesheet" href="style.css?v=5ccb68da28">
 </head>
 <body>
 <header>
@@ -16,6 +16,8 @@
   <details class="menu">
     <summary class="button">프로젝트</summary>
     <div class="items">
+      <button id="project-share">다른 폰으로 보내기</button>
+      <label class="button" for="restore">받은 파일 열기</label>
       <button id="project-new">새 프로젝트</button>
       <button id="project-rename">이름 변경</button>
       <button id="project-delete">프로젝트 삭제</button>
@@ -78,6 +80,11 @@
         <input type="checkbox" id="return-home" class="switch" checked></label>
     </div>
     <button id="make-plan">방문 순서 추천</button>
+    <div id="nav-app" role="radiogroup" aria-label="길찾기 앱" hidden>
+      <span>길찾기 앱</span>
+      <button type="button" role="radio" data-app="naver">네이버지도</button>
+      <button type="button" role="radio" data-app="tmap">티맵</button>
+    </div>
     <div id="day-tabs" role="tablist" hidden></div>
     <div id="days"></div>
   </section>
@@ -118,14 +125,25 @@
   <p id="team-status" role="status"></p>
   <button id="team-close">닫기</button>
 </dialog>
+<dialog id="share-box">
+  <h2>다른 폰으로 보내기</h2>
+  <p id="share-info"></p>
+  <p class="hint">받는 폰에서는 같은 웹앱을 열고 프로젝트 → <b>받은 파일 열기</b>에서 이 파일을 고릅니다.
+    보낸 뒤에 고친 내용은 다시 보내야 반영됩니다.</p>
+  <div class="row">
+    <button type="button" id="share-close">닫기</button>
+    <button type="button" id="share-save">파일로 저장</button>
+    <button type="button" id="share-send" class="primary">보내기</button>
+  </div>
+</dialog>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=7ec842aa14"></script>
-<script src="logic.js?v=7ec842aa14"></script>
-<script src="photos.js?v=7ec842aa14"></script>
-<script src="sync.js?v=7ec842aa14"></script>
-<script src="sample.js?v=7ec842aa14"></script>
-<script src="app.js?v=7ec842aa14"></script>
+<script src="config.js?v=5ccb68da28"></script>
+<script src="logic.js?v=5ccb68da28"></script>
+<script src="photos.js?v=5ccb68da28"></script>
+<script src="sync.js?v=5ccb68da28"></script>
+<script src="sample.js?v=5ccb68da28"></script>
+<script src="app.js?v=5ccb68da28"></script>
 </body>
 </html>

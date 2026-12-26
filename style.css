@@ -318,3 +318,66 @@ header #update[hidden] { display: none; }
 /* 위치를 정하는 동안에만 지도에 나오는 내 위치 버튼 */
 .leaflet-bar a.here { font-size: 18px; color: var(--accent); }
 .leaflet-control.here-box[hidden] { display: none; }
+
+/* 수정 화면: 맥 정보 입력 창처럼 작은 글자, 같은 높이의 흰 입력칸.
+   휴대폰의 16px 규칙보다 앞서게 !important (화면 확대는 viewport에서 막혀 있다) */
+#detail .edit .grid { gap: 9px 8px; }
+#detail .edit label { font-size: 11px; font-weight: 600; letter-spacing: -.005em; color: var(--sub); }
+#detail .edit input, #detail .edit select, #detail .edit textarea { margin-top: 3px; border: 0;
+  border-radius: 7px; background-color: #fff; box-shadow: var(--shadow); color: var(--text);
+  font: inherit; font-size: 13px !important; font-weight: 400; line-height: 18px; -webkit-appearance: none;
+  appearance: none; }
+#detail .edit input, #detail .edit select { height: 30px; padding: 0 9px; }
+#detail .edit textarea { min-height: 46px; padding: 6px 9px; resize: none; }
+#detail .edit select { padding-right: 24px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%236e6e73' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E") no-repeat right 8px center, #fff; }
+#detail .edit input:focus, #detail .edit select:focus, #detail .edit textarea:focus {
+  outline: 3px solid rgba(0, 122, 255, .45); }
+#detail .edit button.wide { min-height: 30px; margin: 0; color: var(--accent); font-weight: 600; }
+#detail .edit .hint { font-size: 11px; line-height: 15px; color: var(--sub); }
+#detail .edit h3 { margin: 18px 0 8px; }
+#detail .edit fieldset { margin: 10px 0 0; padding: 10px 12px 12px; border: 0; border-radius: 10px;
+  background: #fff; box-shadow: var(--shadow); }
+#detail .edit fieldset legend { float: left; width: 100%; margin-bottom: 8px; padding: 0; font-weight: 700; }
+#detail .edit fieldset legend + * { clear: both; }
+#detail .edit fieldset button.danger { margin: 10px 0 0; }
+#detail .edit fieldset.removed { background: #fdf0f0; }
+
+/* 길찾기 앱 선택(맥의 분할 버튼)과 한 곳 길찾기 */
+#nav-app { display: flex; align-items: center; justify-content: flex-end; gap: 0; margin: 2px 2px 4px; }
+#nav-app[hidden] { display: none; }
+#nav-app span { margin-right: auto; font-size: 11px; font-weight: 600; color: var(--sub); }
+#nav-app button { border-radius: 0; padding: 3px 12px; font-size: 12px; }
+#nav-app button:first-of-type { border-radius: 7px 0 0 7px; }
+#nav-app button:last-of-type { border-radius: 0 7px 7px 0; }
+#nav-app button[aria-checked="true"] { background: var(--accent); color: #fff; }
+#route .day .side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+#route .day .side a.go { display: block; margin: 0; padding: 3px 12px; border-radius: 999px; font-size: 12px; }
+#detail a.go { display: inline-block; margin-bottom: 4px; padding: 6px 16px; border-radius: 8px; font-weight: 600;
+  text-decoration: none; color: #fff; background: var(--accent); }
+
+/* 전체 수정: 머리와 탭은 고정하고, 칸은 좌우로 넘긴다. 긴 칸만 그 안에서 위아래로 움직인다 */
+#detail.editing:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+#detail .edit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+#detail .edit .form-head { position: static; margin-bottom: 0; border-bottom: 0; }
+.form-tabs { display: flex; flex-shrink: 0; padding: 2px; margin-bottom: 8px; border-radius: 9px;
+  background: var(--fill); }
+#detail .form-tabs button { flex: 1; margin: 0; padding: 4px 0; background: none; box-shadow: none;
+  font-size: 12px; }
+#detail .form-tabs button[aria-selected="true"] { background: #fff; box-shadow: var(--shadow); font-weight: 600; }
+.pages { display: flex; flex: 1; min-height: 0; gap: 16px; overflow-x: auto; overflow-y: hidden;
+  scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; }
+.page { flex: 0 0 100%; min-width: 0; overflow-y: auto; overscroll-behavior-y: contain;
+  scroll-snap-align: start; scroll-snap-stop: always; padding: 2px 3px 16px; }
+#detail .edit .page h3 { margin-top: 2px; }
+@media (max-width: 700px) { #detail.editing { height: 60%; } }
+
+#share-box { width: min(340px, calc(100vw - 32px)); padding: 16px; border: 0; border-radius: 14px;
+  background: #f6f6f8; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); }
+#share-box::backdrop { background: rgba(0, 0, 0, .25); }
+#share-box h2 { margin: 0 0 8px; font-size: 16px; }
+#share-box p { margin: 0 0 8px; font-size: 13px; }
+#share-box .hint { font-size: 12px; color: var(--sub); }
+#share-box .row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+#share-box .primary { background: var(--accent); color: #fff; }
+/* 낮은 휴대폰 화면: 동선 설정이 길어도 추천 버튼은 늘 보이게 한다 */
+#route #make-plan { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; }
