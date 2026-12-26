@@ -431,8 +431,15 @@
   function openViewer(photos, at, name) {
     viewer = { photos, at, name, url: '' };
     showPhoto(0);
+    fitViewer();
     $('viewer').showModal();
   }
+  // 휴대폰의 주소·도구 막대를 뺀 실제 보이는 높이에 맞춰 아래 버튼이 화면 밖으로 나가지 않게 한다
+  const fitViewer = () => {
+    const view = window.visualViewport;
+    $('viewer').style.height = view ? `${view.height}px` : '';
+  };
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewer);
   $('viewer-prev').addEventListener('click', () => showPhoto(-1));
   $('viewer-next').addEventListener('click', () => showPhoto(1));
   $('viewer-close').addEventListener('click', () => $('viewer').close());
