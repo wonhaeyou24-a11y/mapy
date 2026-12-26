@@ -448,3 +448,17 @@ header #update[hidden] { display: none; }
   border: 6px solid transparent; border-bottom: 0; border-top-color: #fff; }
 /* 긴 글(주요손상)은 맨 끝 줄에 두어 빈칸이 생기지 않게 한다 */
 #detail table.facts tr.wide { order: 1; }
+/* 확대 정도별 썸네일 크기. 작을 때는 장수 표시를 숨긴다 */
+#map .name-label .thumb img { width: 60px; height: 45px; }
+#map[data-thumb="m"] .name-label .thumb img { width: 44px; height: 33px; }
+#map[data-thumb="s"] .name-label .thumb img { width: 32px; height: 24px; }
+#map[data-thumb="xs"] .name-label .thumb img { width: 20px; height: 15px; border-radius: 2px; }
+#map[data-thumb="xs"] .name-label .thumb { padding: 1px; border-radius: 3px; }
+#map[data-thumb="s"] .name-label .thumb b, #map[data-thumb="xs"] .name-label .thumb b { display: none; }
+/* 사진 추가는 정보 칸의 길찾기처럼 오른쪽에 */
+#detail .page > label.button { display: block; width: max-content; margin: 0 0 8px auto; padding: 6px 16px;
+  border-radius: 8px; font-weight: 600; color: #fff; background: var(--accent); }
+/* 크게 보기: 휴대폰 아래 도구 막대에 가리지 않게 화면에 꽉 맞추고 닫기 줄은 위에 둔다 */
+#viewer { position: fixed; inset: 0; width: 100%; max-width: 100%; height: 100%; max-height: 100%;
+  padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 12px); }
+#viewer .bar { order: -1; }

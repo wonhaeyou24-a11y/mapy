@@ -9,6 +9,13 @@
   document.addEventListener('gesturestart', (event) => event.preventDefault());
 
   const map = L.map('map').setView([36.6, 127.8], 7);
+  // 지도를 멀리 볼수록 사진 썸네일을 작게 해서 다른 점을 덜 가린다 (크기는 style.css)
+  const sizeThumbs = () => {
+    const zoom = map.getZoom();
+    map.getContainer().dataset.thumb = zoom >= 14 ? 'l' : zoom >= 12 ? 'm' : zoom >= 10 ? 's' : 'xs';
+  };
+  map.on('zoomend', sizeThumbs);
+  sizeThumbs();
   const streetMap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap',
