@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-<meta name="app-version" content="2026-12-26 08:15">
+<meta name="app-version" content="2026-12-26 09:32">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>시설물 지도</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=12d67fba98">
+<link rel="stylesheet" href="style.css?v=c681ccdf9f">
 </head>
 <body>
 <header>
@@ -66,7 +66,10 @@
     <div class="group">
       <div class="row">
         <div><span>출발지</span><small id="start-text"></small></div>
-        <button id="pick-start">지도에서 지정</button>
+        <div id="start-buttons">
+          <button id="pick-start">지도에서 지정</button>
+          <button id="my-start">내 위치</button>
+        </div>
       </div>
       <form class="row" id="start-search">
         <input type="search" id="start-address" placeholder="출발지 주소" aria-label="출발지 주소" enterkeyhint="search">
@@ -82,6 +85,7 @@
     <div id="days"></div>
   </section>
 </main>
+<footer id="map-credit"></footer>
 <div id="toast" role="status" hidden></div>
 <dialog id="name-dialog">
   <form method="dialog">
@@ -120,11 +124,11 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=12d67fba98"></script>
-<script src="logic.js?v=12d67fba98"></script>
-<script src="photos.js?v=12d67fba98"></script>
-<script src="sync.js?v=12d67fba98"></script>
-<script src="sample.js?v=12d67fba98"></script>
-<script src="app.js?v=12d67fba98"></script>
+<script src="config.js?v=c681ccdf9f"></script>
+<script src="logic.js?v=c681ccdf9f"></script>
+<script src="photos.js?v=c681ccdf9f"></script>
+<script src="sync.js?v=c681ccdf9f"></script>
+<script src="sample.js?v=c681ccdf9f"></script>
+<script src="app.js?v=c681ccdf9f"></script>
 </body>
 </html>

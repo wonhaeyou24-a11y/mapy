@@ -1,7 +1,7 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
-    planRoute, naverRoutes, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    planRoute, planDays, naverRoutes, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
@@ -11,7 +11,7 @@
   const map = L.map('map').setView([36.6, 127.8], 7);
   const streetMap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '&copy; OpenStreetMap',
   });
   // 위성지도(브이월드): PC 프로그램(localhost)은 프로그램이 대신 받아 주고,
   // 웹앱은 등록한 사이트 주소에서 직접 받는다. 웹앱의 키는 이 브라우저에만 저장한다.
@@ -52,6 +52,14 @@
     return box;
   };
   fitAll.addTo(map);
+  // 휴대폰에서는 지도 출처 표시가 지도를 가려 화면 맨 아래로 옮긴다
+  const narrow = window.matchMedia('(max-width: 700px)');
+  const placeCredit = () => (narrow.matches ? $('map-credit')
+    : map.getContainer().querySelector('.leaflet-bottom.leaflet-right'))
+    .append(map.attributionControl.getContainer());
+  narrow.addEventListener('change', placeCredit);
+  placeCredit();
+  map.attributionControl.setPrefix(false);
   map.on('baselayerchange', (event) => localStorage.setItem(BASE_KEY, event.name));
   const layer = L.layerGroup().addTo(map);
 
@@ -149,7 +157,13 @@
     placeByAddress();
     targets.clear();
     for (const item of parsed.items) if (chosen.has(item.row) && item.position) targets.add(item);
-    plan = null;
+    const keep = plan && plan.every((day) => day.stops.every((stop) => {
+      const next = parsed.items.find((i) => i.row === stop.item.row);
+      if (!next || !next.position || next.position.join() !== stop.item.position.join()) return false;
+      stop.item = next;
+      return true;
+    }));
+    if (!keep) plan = null;
     selected = parsed.items.find((i) => i.row === row) || null;
     const stored = save();
     render(false);
@@ -353,6 +367,11 @@
     selected = null;
     render(false);
     renderDetail();
+    if (routeOpen && plan) {
+      drawRoute(false);
+      touched = false;
+      $('days').scrollLeft = cardScroll;
+    }
   }
 
   // item이 없으면 새 시설물. 시설물과 이력을 한 화면에서 고친다
@@ -485,7 +504,9 @@
         renderDetail();
       });
       pick.className = 'wide';
-      grid.append(pick);
+      const here = button('내 위치로 지정', placeHere);
+      here.className = 'wide';
+      grid.append(pick, here);
       grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
       if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다.', 'hint wide'));
     }
@@ -672,6 +693,38 @@
     }
   }
 
+  // 휴대폰 GPS(PC는 브라우저의 위치 추정)
+  function myPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) { reject(new Error('이 기기는 현재 위치를 알려 주지 않습니다.')); return; }
+      navigator.geolocation.getCurrentPosition(({ coords }) => {
+        const at = position(coords.latitude.toFixed(6), coords.longitude.toFixed(6));
+        if (at) resolve({ at, accuracy: Math.round(coords.accuracy) });
+        else reject(new Error('국내 범위를 벗어난 위치입니다.'));
+      }, (error) => reject(new Error(error.code === 1 ? '위치 사용을 허용해 주세요.'
+        : '현재 위치를 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요.')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 });
+    });
+  }
+
+  async function placeHere() {
+    const target = form;
+    const note = (message) => { if (form === target) { form.note = message; renderDetail(); } };
+    note('현재 위치를 찾는 중입니다…');
+    try {
+      const { at, accuracy } = await myPosition();
+      if (form !== target) return;
+      stopEditing();
+      startEditing(at);
+      renderDetail();
+      setPosition({ lat: at[0], lng: at[1] });
+      note(`현재 위치를 넣었습니다(오차 약 ${accuracy}m). 지도를 눌러 고칠 수 있습니다.`);
+    } catch (error) {
+      console.error(error);
+      note(error.message);
+    }
+  }
+
   // 입력 화면에서 지도로 위치를 고를 때 쓰는 핀
   function startEditing(found) {
     pickingStart = false;
@@ -715,16 +768,21 @@
     planToken++;
     plan = null;
     activeDay = -1;
+    onList = false;
     touched = false;
     renderRoute();
   }
 
   let roadQueue = Promise.resolve();
+  const roadCache = new Map();
   function roadGet(url) {
+    if (roadCache.has(url)) return Promise.resolve(roadCache.get(url));
     const result = roadQueue.then(async () => {
       const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw new Error(`길찾기 서버 ${response.status}`);
-      return response.json();
+      const body = await response.json();
+      if (body.code === 'Ok') roadCache.set(url, body);
+      return body;
     });
     const pause = () => new Promise((resolve) => setTimeout(resolve, 1100));
     roadQueue = result.then(pause, pause);
@@ -745,6 +803,8 @@
   }
 
   let activeDay = -1; // -1: 모든 일차
+  let onList = false; // 휴대폰에서 시설물 목록 카드를 보는 중
+  let planContext = null; // 일차를 바꿀 때 다시 계산하는 데 쓰는 조건
 
   let toastTimer = 0;
   function toast(message) {
@@ -818,7 +878,7 @@
     return points;
   };
 
-  const ROUTE_CREDIT = '경로 OSRM · © OpenStreetMap '
+  const ROUTE_CREDIT = '경로 OSRM(© OpenStreetMap) '
     + '<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">지도 수정</a>';
 
   // 지도에는 고른 일차의 동선만 그린다
@@ -843,10 +903,18 @@
       });
       // 도로 경로는 실선, 직선거리는 점선
       const line = day.line || dayPoints(day, d).map((p) => p.position);
-      L.polyline(line, day.line ? { color, weight: 5, opacity: .8 } : { color, weight: 3, dashArray: '6 6' })
-        .addTo(routeLayer);
+      // 위성지도에서도 보이게 어두운 바깥선, 흰 테두리, 색 선을 겹친다
+      const stroke = (style) => L.polyline(line, { interactive: false, opacity: 1, ...style }).addTo(routeLayer);
+      stroke({ color: '#000', opacity: .35, weight: day.line ? 11 : 8 });
+      stroke({ color: '#fff', weight: day.line ? 9 : 6 });
+      stroke(day.line ? { color, weight: 5 } : { color, weight: 3, dashArray: '6 6' });
       bounds.push(...line);
     });
+    const shown = (plan || []).some((day, d) => (activeDay < 0 || d === activeDay)
+      && day.stops.some(({ item }) => item === selected));
+    if (plan && selected?.position && !shown) {
+      L.marker(selected.position, { icon: pin('선택', '#007aff'), zIndexOffset: 700 }).addTo(routeLayer);
+    }
     if (fit && plan && bounds.length) {
       map.invalidateSize();
       map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
@@ -854,21 +922,96 @@
   }
 
   function markDay() {
-    [...$('day-tabs').children].forEach((tab, i) => tab.setAttribute('aria-selected', i - 1 === activeDay));
-    [...$('days').children].forEach((card, i) => card.classList.toggle('on', i === activeDay));
+    [...$('day-tabs').children].forEach((tab, i) => tab.setAttribute('aria-selected',
+      onList ? i === 0 : i - 2 === activeDay));
+    [...$('days').children].forEach((card, i) => card.classList.toggle('on', i > 0 && i - 1 === activeDay));
   }
 
+  // 카드: 0번은 시설물 목록, d + 1번이 d일차
+  function scrollToCard(index, behavior) {
+    const box = $('days');
+    const card = box.children[index];
+    if (!card) return;
+    touched = false;
+    if (window.matchMedia('(max-width: 700px)').matches) {
+      box.scrollTo({ left: card.offsetLeft - box.firstChild.offsetLeft, behavior });
+    } else card.scrollIntoView({ block: 'nearest' });
+  }
+
+  // d: -2 시설물 목록, -1 전체, 0부터 일차
   function showDay(d, scroll) {
-    if (scroll && d >= 0) {
-      const card = $('days').children[d];
-      if (window.matchMedia('(max-width: 700px)').matches) {
-        $('days').scrollTo({ left: card.offsetLeft - $('days').firstChild.offsetLeft, behavior: 'smooth' });
-      } else card.scrollIntoView({ block: 'nearest' });
+    const wasList = onList;
+    onList = d === -2;
+    const day = onList ? -1 : d;
+    if (scroll) {
+      if (onList) scrollToCard(0, 'smooth');
+      else if (day >= 0) scrollToCard(day + 1, 'smooth');
+      else if (wasList) scrollToCard(1, 'smooth');
     }
-    if (d === activeDay) return;
-    activeDay = d;
+    const changed = day !== activeDay;
+    activeDay = day;
     markDay();
+    if (changed) drawRoute(true);
+  }
+
+  // 동선을 둔 채로 시설물 정보를 본다
+  let cardScroll = 0;
+  function peek(item) {
+    if (!leaveForm()) return;
+    cardScroll = $('days').scrollLeft;
+    selected = item;
+    render(false);
+    renderDetail();
+    drawRoute(false);
+    if (item.position) map.setView(item.position, Math.max(map.getZoom(), 14));
+  }
+
+  function listCard() {
+    const box = el('div', undefined, 'day list-card');
+    const list = el('ul');
+    for (const item of parsed.items) {
+      const d = plan.findIndex((day) => day.stops.some((stop) => stop.item === item));
+      const info = el('span');
+      info.append(el('span', item['시설물명']),
+        el('small', d >= 0 ? `${d + 1}일차` : item.position ? '일정에 없음' : '위치 없음'));
+      const open = button('', () => peek(item));
+      open.append(badge(item['등급']), info);
+      const li = el('li');
+      li.append(open);
+      list.append(li);
+    }
+    box.append(list);
+    return box;
+  }
+
+  // 한 시설물을 다른 일차로 옮기고 두 일차의 순서와 거리를 다시 계산한다
+  async function moveStop(item, fromDay, toDay) {
+    const groups = plan.map((day) => day.stops.map((stop) => stop.item));
+    groups[fromDay] = groups[fromDay].filter((other) => other !== item);
+    groups[toDay] = [...(groups[toDay] || []), item];
+    const { from, options, cost, road } = planContext;
+    const token = ++planToken;
+    for (const select of $('days').querySelectorAll('select')) select.disabled = true;
+    say('동선을 다시 계산하는 중입니다…');
+    let next = planDays(from, groups, { ...options, cost });
+    let problem = '';
+    if (road) {
+      try { next = await toRoad(next, from, options.returnHome, roadGet); }
+      catch (error) {
+        console.error(error);
+        problem = error.message;
+        next = planDays(from, groups, { ...options, cost });
+      }
+    }
+    if (token !== planToken) return;
+    plan = next;
+    activeDay = plan.findIndex((day) => day.stops.some((stop) => stop.item === item));
+    onList = false;
+    render(false);
+    renderRoute();
     drawRoute(true);
+    toast(`${item['시설물명']} → ${activeDay + 1}일차`);
+    if (problem) say(`도로 경로를 받지 못해 직선거리로 계산했습니다. (${problem})`);
   }
 
   // 옆으로 밀어 넘기면 지도도 그 일차로 바뀐다
@@ -882,7 +1025,8 @@
       const box = $('days');
       if (!touched || box.scrollWidth <= box.clientWidth) return;
       const step = box.children.length > 1 ? box.children[1].offsetLeft - box.children[0].offsetLeft : 1;
-      showDay(Math.max(0, Math.min(box.children.length - 1, Math.round(box.scrollLeft / step))), false);
+      const card = Math.max(0, Math.min(box.children.length - 1, Math.round(box.scrollLeft / step)));
+      showDay(card ? card - 1 : -2, false);
     }, 120);
   });
 
@@ -903,11 +1047,13 @@
     if (plan && activeDay >= plan.length) activeDay = -1;
 
     if (plan) {
-      ['전체', ...plan.map((_, d) => `${d + 1}일차`)].forEach((name, i) => {
-        const tab = button(name, () => showDay(i - 1, true));
+      for (const [name, d] of [['목록', -2], ['전체', -1], ...plan.map((_, i) => [`${i + 1}일차`, i])]) {
+        const tab = button(name, () => showDay(d, true));
         tab.setAttribute('role', 'tab');
+        if (d === -2) tab.className = 'list-tab';
         $('day-tabs').append(tab);
-      });
+      }
+      $('days').append(listCard());
     }
 
     (plan || []).forEach((day, d) => {
@@ -932,6 +1078,16 @@
           info.addEventListener('click', () => copyAddress(item));
         }
         li.append(el('b', badge), info);
+        if (item) {
+          const move = el('select', undefined, 'move-day');
+          move.setAttribute('aria-label', `${name} 방문 일차`);
+          plan.forEach((_, i) => move.append(new Option(`${i + 1}일차`, i)));
+          move.append(new Option('새 일차', plan.length));
+          move.value = d;
+          move.addEventListener('click', (event) => event.stopPropagation());
+          move.addEventListener('change', () => moveStop(item, d, Number(move.value)));
+          li.append(move);
+        }
         stops.append(li);
       };
       day.stops.forEach(({ item, km, min }, i) => row(String(i + 1), item['시설물명'], km, min, item));
@@ -943,6 +1099,7 @@
     markDay();
     drawRoute(false);
     map.invalidateSize();
+    if (plan) scrollToCard(onList ? 0 : Math.max(activeDay, 0) + 1, 'auto');
   }
 
   $('replan').addEventListener('click', dropPlan);
@@ -958,6 +1115,22 @@
     renderRoute();
   });
   $('pick-start').addEventListener('click', () => { pickingStart = true; renderRoute(); });
+  $('my-start').addEventListener('click', async () => {
+    say('현재 위치를 찾는 중입니다…');
+    try {
+      const { at, accuracy } = await myPosition();
+      start = at;
+      startAddress = '';
+      pickingStart = false;
+      try { localStorage.setItem(START_KEY, JSON.stringify(start)); } catch { /* 이번만 사용 */ }
+      dropPlan();
+      map.setView(at, 14);
+      say(`내 위치를 출발지로 정했습니다. (오차 약 ${accuracy}m)`);
+    } catch (error) {
+      console.error(error);
+      say(error.message);
+    }
+  });
   $('start-search').addEventListener('submit', async (event) => {
     event.preventDefault();
     const address = cleanAddress($('start-address').value);
@@ -998,10 +1171,12 @@
       if (chosen.length > ROAD_LIMIT) throw new Error(`도로 경로는 ${ROAD_LIMIT}곳까지 계산합니다.`);
       const cost = await roadCost([from, ...chosen.map((i) => i.position)], roadGet);
       next = await toRoad(planRoute(from, chosen, { ...options, cost }), from, options.returnHome, roadGet);
+      planContext = { from, options, cost, road: true };
     } catch (error) {
       console.error(error);
       problem = error.message;
       next = planRoute(from, chosen, options);
+      planContext = { from, options, cost: undefined, road: false };
     } finally {
       $('make-plan').disabled = false;
     }

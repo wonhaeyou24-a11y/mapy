@@ -245,6 +245,24 @@ header, main, aside, #map, #detail, #route { min-width: 0; }
     padding: 2px 8px; font-size: 13px; white-space: nowrap; }
   header [hidden] { display: none; }
   .menu summary::after { content: none; }
+  /* 펼친 메뉴는 버튼 위치와 상관없이 화면 오른쪽에 맞춘다 */
+  header { position: relative; }
+  header .menu { position: static; }
+  header .menu .items { left: auto; right: 8px; top: 44px; max-width: calc(100vw - 16px); min-width: 220px; }
+  header .menu .items > * { min-height: 44px; }
+  /* 저장·취소 줄은 화면 아래에 묻히지 않게 위에 둔다 */
+  #detail .edit { display: flex; flex-direction: column; }
+  #detail .edit h2 { order: -2; }
+  #detail .edit .form-bar { order: -1; top: -14px; bottom: auto; z-index: 5; display: flex; flex-wrap: wrap;
+    gap: 6px; margin-bottom: 8px; padding: 8px 0; border-top: 0; border-bottom: 1px solid var(--line); }
+  /* 맥 대화상자처럼: 삭제는 왼쪽, 취소와 저장은 오른쪽 */
+  #detail .edit .form-bar button { min-height: 34px; margin: 0; padding: 4px 16px; }
+  #detail .edit .form-bar { justify-content: flex-end; align-items: center; }
+  #detail .edit .form-bar .danger { order: -1; margin-right: auto; }
+  #detail .edit .form-bar .primary { order: 1; }
+  #detail .edit .form-bar .error { flex-basis: 100%; margin: 0; }
+  /* 상세창을 보는 동안에는 동선창을 접는다 */
+  main:has(#detail:not([hidden])) #route { display: none; }
   #project { flex: 1; min-width: 0; min-height: 34px; }
   #status { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   main { flex-direction: column; }
@@ -280,3 +298,27 @@ header #update { background: #ff3b30; border-color: #ff3b30; color: #fff; font-w
 header #update[hidden] { display: none; }
 #version { display: block; padding: 6px 12px; color: var(--sub); font-size: 11px; }
 #version[hidden] { display: none; }
+
+/* 휴대폰: 지도 출처 표시는 화면 맨 아래에 둔다 */
+#map-credit:empty { display: none; }
+#map-credit { flex-shrink: 0; padding: 2px 8px calc(2px + env(safe-area-inset-bottom)); text-align: center;
+  background: var(--sidebar); border-top: 1px solid var(--line); }
+#map-credit .leaflet-control-attribution { font-size: 10px; line-height: 14px; color: var(--sub);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#map-credit a { color: var(--sub); text-decoration: none; }
+#map-credit svg { display: none !important; }
+
+/* 동선창: 시설물 목록 카드와 일차 바꾸기 */
+@media (min-width: 701px) { #route .day.list-card, #day-tabs .list-tab { display: none; } }
+#route .list-card ul { list-style: none; margin: 0; padding: 0; }
+#route .list-card li { padding: 0; }
+#route .list-card li::before { display: none; }
+#route .list-card button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
+  padding: 4px 2px; border-radius: 0; background: none; box-shadow: none; text-align: left; }
+/* 일자 선택: 맥의 작은 팝업 버튼. 휴대폰의 16px 입력 규칙보다 앞서게 !important */
+#route .day .move-day { flex: 0 0 auto; align-self: flex-start; appearance: none; -webkit-appearance: none;
+  height: 26px; margin: 0; padding: 0 22px 0 10px; border: 0; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 12px !important; font-weight: 600; color: var(--day);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' fill='none' stroke='%236e6e73' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5'/%3E%3C/svg%3E") no-repeat right 8px center, var(--fill); }
+#route .day .move-day option { color: var(--text); }
+#start-buttons { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }

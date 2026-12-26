@@ -228,17 +228,33 @@
     for (let i = 0; i < all.length; i += size) {
       let chunk = all.slice(i, i + size);
       if (returnHome) chunk = order(start, chunk, start, cost);
-      let here = from;
-      const stops = chunk.map((item) => {
-        const km = distance(here, item.position);
-        here = item.position;
-        return { item, km };
-      });
-      const backKm = returnHome ? distance(here, start) : 0;
-      days.push({ from, stops, backKm, totalKm: stops.reduce((s, x) => s + x.km, backKm) });
-      from = returnHome ? start : here;
+      const day = makeDay(from, chunk, start, returnHome);
+      days.push(day);
+      from = returnHome ? start : chunk[chunk.length - 1].position;
     }
     return days;
+  }
+
+  function makeDay(from, chunk, start, returnHome) {
+    let here = from;
+    const stops = chunk.map((item) => {
+      const km = distance(here, item.position);
+      here = item.position;
+      return { item, km };
+    });
+    const backKm = returnHome ? distance(here, start) : 0;
+    return { from, stops, backKm, totalKm: stops.reduce((s, x) => s + x.km, backKm) };
+  }
+
+  // 일차별 대상을 사람이 정한 경우: 일차 구성은 두고 그 안의 순서만 다시 정한다. 빈 일차는 없앤다
+  function planDays(start, groups, { returnHome = true, cost = distance } = {}) {
+    let from = start;
+    return groups.filter((group) => group && group.length).map((group) => {
+      const chunk = order(from, group, returnHome ? start : null, cost);
+      const day = makeDay(from, chunk, start, returnHome);
+      from = returnHome ? start : chunk[chunk.length - 1].position;
+      return day;
+    });
   }
 
   // 네이버지도 앱 길찾기는 경유지가 최대 5곳이라, 긴 일정은 여러 개로 나눈다
@@ -438,7 +454,7 @@
   }
 
   const api = { cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
-    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, naverRoutes, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, naverRoutes, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
     fromDesk, deskBookFromJson };
   if (typeof module !== 'undefined') module.exports = api;
