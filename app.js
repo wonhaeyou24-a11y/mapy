@@ -423,11 +423,13 @@
   const LONG_FIELDS = ['주요손상', '비고'];
 
   const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
+  // 기본 칸은 6등분 격자에 놓아 스크롤 없이 한눈에 보이게 한다 (값은 차지하는 칸 수)
+  const BASIC_SPANS = { '시설물명': 4, '종류': 2, '등급': 2, '조사상태': 2, '관리주체': 2, '형식': 2,
+    '준공연도': 2, '최근점검일': 2, '연장(m)': 3, '높이(m)': 3 };
   // 수정 화면의 칸 구성 (저장·엑셀 순서는 COLUMNS 그대로). 마지막 칸은 점검 이력
   const FORM_PAGES = [
-    ['기본', ['시설물명', '종류', '등급', '관리주체', '조사상태']],
+    ['기본', ['시설물명', '종류', '등급', '조사상태', '관리주체', '형식', '준공연도', '최근점검일', '연장(m)', '높이(m)']],
     ['위치', ['주소', '위도', '경도']],
-    ['제원', ['형식', '준공연도', '연장(m)', '높이(m)', '최근점검일', '주요손상']],
     ['이력', []],
   ];
 
@@ -537,9 +539,11 @@
       page.addEventListener('scroll', () => { target.tops[index] = page.scrollTop; });
       pages.append(page);
       if (!names.length) return;
-      const grid = el('div', undefined, 'grid');
+      const grid = el('div', undefined, index ? 'grid' : 'grid basic');
       for (const name of names) {
-        grid.append(field(name, form.values));
+        const label = field(name, form.values);
+        if (!index) label.style.gridColumn = `span ${BASIC_SPANS[name]}`;
+        grid.append(label);
         if (name === '주소') {
           const search = button('주소 검색으로 위치 찾기', searchAddress);
           search.className = 'wide';
@@ -607,7 +611,7 @@
     if (result.error) {
       // 고쳐야 할 칸을 펼친다
       form.error = result.error;
-      form.page = /좌표/.test(result.error) ? 1 : /이력/.test(result.error) ? 3 : 0;
+      form.page = /좌표/.test(result.error) ? 1 : /이력/.test(result.error) ? 2 : 0;
       renderDetail();
       return;
     }

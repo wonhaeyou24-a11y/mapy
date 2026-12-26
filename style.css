@@ -343,15 +343,20 @@ header #update[hidden] { display: none; }
 #detail .edit fieldset.removed { background: #fdf0f0; }
 
 /* 길찾기 앱 선택(맥의 분할 버튼)과 한 곳 길찾기 */
-#nav-app { display: flex; align-items: center; justify-content: flex-end; gap: 0; margin: 2px 2px 4px; }
+/* 제목 줄 한 줄에: 조사 동선 · 길찾기 앱 · 조건 변경 */
+#nav-app { display: flex; margin: 0 0 8px auto; }
 #nav-app[hidden] { display: none; }
-#nav-app span { margin-right: auto; font-size: 11px; font-weight: 600; color: var(--sub); }
-#nav-app button { border-radius: 0; padding: 3px 12px; font-size: 12px; }
+#nav-app button { margin: 0; border-radius: 0; padding: 3px 9px; font-size: 12px; white-space: nowrap; }
 #nav-app button:first-of-type { border-radius: 7px 0 0 7px; }
 #nav-app button:last-of-type { border-radius: 0 7px 7px 0; }
 #nav-app button[aria-checked="true"] { background: var(--accent); color: #fff; }
-#route .day .side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
-#route .day .side a.go { display: block; margin: 0; padding: 3px 12px; border-radius: 999px; font-size: 12px; }
+#route .route-head h2 { white-space: nowrap; }
+#route .route-head #replan { margin: 0 0 8px; padding: 3px 9px; font-size: 12px; white-space: nowrap; }
+/* 일차 선택과 그 아래 길찾기는 같은 크기 */
+#route .day .side { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; width: 78px; }
+#route .day .side .move-day, #route .day .side a.go { box-sizing: border-box; width: 100%; height: 26px; margin: 0;
+  border-radius: 999px; font-size: 12px !important; font-weight: 600; }
+#route .day .side a.go { display: flex; align-items: center; justify-content: center; padding: 0; }
 #detail a.go { display: inline-block; margin-bottom: 4px; padding: 6px 16px; border-radius: 8px; font-weight: 600;
   text-decoration: none; color: #fff; background: var(--accent); }
 
@@ -381,3 +386,6 @@ header #update[hidden] { display: none; }
 #share-box .primary { background: var(--accent); color: #fff; }
 /* 낮은 휴대폰 화면: 동선 설정이 길어도 추천 버튼은 늘 보이게 한다 */
 #route #make-plan { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; }
+#detail .edit .grid.basic { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px 6px; }
+#detail .edit .basic input, #detail .edit .basic select { padding-left: 7px; }
+#detail .edit .basic select { padding-right: 18px; background-position: right 6px center; }
