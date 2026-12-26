@@ -465,3 +465,12 @@ header #update[hidden] { display: none; }
 #viewer .bar { flex-shrink: 0; }
 #viewer #viewer-close { min-width: 84px; min-height: 44px; }
 #viewer-prev, #viewer-next { min-height: 44px; }
+/* 전체 요약 카드: 휴대폰에서 옆으로 넘길 때 '전체' 화면 (넓은 화면은 일차 카드가 모두 보여 필요 없다) */
+@media (min-width: 701px) { #route .day.all-card { display: none; } }
+#route .all-card ul { list-style: none; margin: 8px 0 0; padding: 0; }
+#route .all-card li { display: block; padding: 0; }
+#route .all-card li::before { display: none; }
+#route .all-card button { display: block; width: 100%; margin: 0 0 6px; padding: 7px 10px; border-radius: 8px;
+  border-left: 4px solid var(--day); background: rgba(0, 0, 0, .03); box-shadow: none; text-align: left; }
+#route .all-card { --day: #3a3a3c; }
+#route .all-card strong { display: block; font-size: 13px; }

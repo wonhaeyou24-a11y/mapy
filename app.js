@@ -1171,10 +1171,12 @@
   function markDay() {
     [...$('day-tabs').children].forEach((tab, i) => tab.setAttribute('aria-selected',
       onList ? i === 0 : i - 2 === activeDay));
-    [...$('days').children].forEach((card, i) => card.classList.toggle('on', i > 0 && i - 1 === activeDay));
+    [...$('days').children].forEach((card, i) => card.classList.toggle('on', i > 1 && i - 2 === activeDay));
   }
 
-  // 카드: 0번은 시설물 목록, d + 1번이 d일차
+  // 카드: 0번은 시설물 목록, 1번은 전체 요약, d + 2번이 d일차
+  const cardIndex = () => (onList ? 0 : activeDay < 0 ? 1 : activeDay + 2);
+
   function scrollToCard(index, behavior) {
     const box = $('days');
     const card = box.children[index];
@@ -1187,16 +1189,11 @@
 
   // d: -2 시설물 목록, -1 전체, 0부터 일차
   function showDay(d, scroll) {
-    const wasList = onList;
     onList = d === -2;
     const day = onList ? -1 : d;
-    if (scroll) {
-      if (onList) scrollToCard(0, 'smooth');
-      else if (day >= 0) scrollToCard(day + 1, 'smooth');
-      else if (wasList) scrollToCard(1, 'smooth');
-    }
     const changed = day !== activeDay;
     activeDay = day;
+    if (scroll) scrollToCard(cardIndex(), 'smooth');
     markDay();
     if (changed) drawRoute(true);
   }
@@ -1228,6 +1225,29 @@
       list.append(li);
     }
     box.append(list);
+    return box;
+  }
+
+  // 전체 요약: 일차마다 방문 순서와 거리를 한눈에 보고, 누르면 그 일차로 간다
+  function allCard() {
+    const box = el('div', undefined, 'day all-card');
+    const sum = (key) => plan.reduce((total, day) => total + day[key], 0);
+    const head = el('div', undefined, 'day-head');
+    const total = el('div');
+    total.append(el('strong', `${sum('totalKm').toFixed(1)} km`),
+      el('small', plan.every((day) => day.line) ? `운전 약 ${duration(sum('totalMin'))}` : '직선거리 포함'));
+    head.append(el('h4', '전체'), total);
+    const list = el('ul');
+    plan.forEach((day, d) => {
+      const open = button('', () => showDay(d, true));
+      open.style.setProperty('--day', DAY_COLORS[d % DAY_COLORS.length]);
+      open.append(el('strong', `${d + 1}일차 · ${day.stops.length}곳 · ${day.totalKm.toFixed(1)} km`),
+        el('small', day.stops.map(({ item }) => item['시설물명']).join(' → ')));
+      const li = el('li');
+      li.append(open);
+      list.append(li);
+    });
+    box.append(head, list);
     return box;
   }
 
@@ -1273,7 +1293,7 @@
       if (!touched || box.scrollWidth <= box.clientWidth) return;
       const step = box.children.length > 1 ? box.children[1].offsetLeft - box.children[0].offsetLeft : 1;
       const card = Math.max(0, Math.min(box.children.length - 1, Math.round(box.scrollLeft / step)));
-      showDay(card ? card - 1 : -2, false);
+      showDay(card > 1 ? card - 2 : card ? -1 : -2, false);
     }, 120);
   });
 
@@ -1304,7 +1324,7 @@
         if (d === -2) tab.className = 'list-tab';
         $('day-tabs').append(tab);
       }
-      $('days').append(listCard());
+      $('days').append(listCard(), allCard());
     }
 
     (plan || []).forEach((day, d) => {
@@ -1353,7 +1373,7 @@
     markDay();
     drawRoute(false);
     map.invalidateSize();
-    if (plan) scrollToCard(onList ? 0 : Math.max(activeDay, 0) + 1, 'auto');
+    if (plan) scrollToCard(cardIndex(), 'auto');
   }
 
   $('replan').addEventListener('click', dropPlan);
