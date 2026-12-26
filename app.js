@@ -301,6 +301,7 @@
     const visible = parsed.items;
     layer.clearLayers();
     markers.clear();
+    loadPhotoIndex();
     $('list').replaceChildren();
 
     const points = [];
@@ -337,8 +338,8 @@
         icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
         // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
         bubblingMouseEvents: true, zIndexOffset: on ? 400 : 0,
-      }).bindTooltip(el('span', item['시설물명']),
-        { permanent: true, direction: 'right', className: 'name-label' }).on('click', () => select(item, false)).addTo(layer);
+      }).on('click', () => select(item, false)).addTo(layer);
+      nameTag(marker, item);
       markers.set(item, marker);
       points.push(item.position);
     }
@@ -358,6 +359,88 @@
     else if (data.dirty) message += ' · 엑셀로 내보내지 않은 수정이 있음';
     say(total || parsed.skipped ? message : '자료를 올려 주세요.');
   }
+
+  // ---- 지도 이름표의 현장사진 ----
+  const photoName = (item) => (isSample ? item['시설물명'] : photoKey(data.id, item['시설물명']));
+  const thumbUrls = new Map();
+  let photoIndex = Promise.resolve(new Map());
+
+  // 시설물별 사진 목록(오래된 것부터). 지도를 다시 그릴 때마다 새로 읽는다
+  function loadPhotoIndex() {
+    photoIndex = Photos.every(isSample).then((photos) => {
+      const index = new Map();
+      for (const photo of [...photos].sort((a, b) => a.addedAt.localeCompare(b.addedAt))) {
+        if (!index.has(photo.facility)) index.set(photo.facility, []);
+        index.get(photo.facility).push(photo);
+      }
+      return index;
+    }).catch((error) => { console.error(error); return new Map(); });
+  }
+
+  // 위치점 옆에 시설물명, 점 위에 가장 최근 사진을 붙인다. 사진을 누르면 크게 본다
+  function nameTag(marker, item, options) {
+    const tag = el('span', undefined, 'tag');
+    tag.append(el('span', item['시설물명'], 'tag-name'));
+    marker.bindTooltip(tag, { permanent: true, direction: 'right', className: 'name-label', interactive: true,
+      ...options });
+    const key = photoName(item);
+    photoIndex.then((index) => {
+      const photos = index.get(key);
+      if (!photos) return;
+      const latest = photos[photos.length - 1];
+      if (!thumbUrls.has(latest.id)) thumbUrls.set(latest.id, URL.createObjectURL(latest.blob));
+      const thumb = el('span', undefined, 'thumb');
+      const img = el('img');
+      img.src = thumbUrls.get(latest.id);
+      img.alt = `${item['시설물명']} 사진 크게 보기`;
+      img.addEventListener('load', () => { if (marker.getTooltip()) marker.getTooltip().update(); });
+      thumb.append(img);
+      if (photos.length > 1) thumb.append(el('b', String(photos.length)));
+      // 점을 누른 것으로 처리되지 않게 한다
+      // 위치점 바로 위 가운데에 놓는다. 이름표는 점 오른쪽에서 시작하므로 그만큼 왼쪽으로 옮긴다
+      const { iconSize } = marker.options.icon.options;
+      const radius = iconSize ? iconSize[0] / 2 : 12; // 동선의 번호 핀은 크기를 따로 두지 않는다
+      thumb.style.left = `${-(iconSize ? radius + 6 : 22)}px`;
+      thumb.style.bottom = `calc(50% + ${radius + 8}px)`;
+      L.DomEvent.disableClickPropagation(thumb);
+      thumb.addEventListener('click', () => openViewer(photos, photos.length - 1, item['시설물명']));
+      tag.append(thumb);
+    });
+    return marker;
+  }
+
+  let viewer = null;
+  function showPhoto(step) {
+    const { photos, name } = viewer;
+    viewer.at = (viewer.at + step + photos.length) % photos.length;
+    const photo = photos[viewer.at];
+    URL.revokeObjectURL(viewer.url);
+    viewer.url = URL.createObjectURL(photo.blob);
+    $('viewer-image').src = viewer.url;
+    $('viewer-image').alt = `${name} 현장사진`;
+    $('viewer-caption').textContent = `${name} · ${photo.addedAt.slice(0, 10)} (${viewer.at + 1}/${photos.length})`;
+    for (const id of ['viewer-prev', 'viewer-next']) $(id).hidden = photos.length < 2;
+  }
+  function openViewer(photos, at, name) {
+    viewer = { photos, at, name, url: '' };
+    showPhoto(0);
+    $('viewer').showModal();
+  }
+  $('viewer-prev').addEventListener('click', () => showPhoto(-1));
+  $('viewer-next').addEventListener('click', () => showPhoto(1));
+  $('viewer-close').addEventListener('click', () => $('viewer').close());
+  // 사진 바깥의 어두운 곳을 눌러도 닫는다. 옆으로 밀면 다음 사진
+  $('viewer').addEventListener('click', (event) => {
+    if (event.target === $('viewer') || event.target.id === 'viewer-stage') $('viewer').close();
+  });
+  let swipeFrom = null;
+  $('viewer-stage').addEventListener('touchstart', (event) => {
+    swipeFrom = event.touches.length === 1 ? event.touches[0].clientX : null;
+  }, { passive: true });
+  $('viewer-stage').addEventListener('touchend', (event) => {
+    const dx = swipeFrom === null ? 0 : event.changedTouches[0].clientX - swipeFrom;
+    if (Math.abs(dx) > 50 && viewer.photos.length > 1) showPhoto(dx < 0 ? 1 : -1);
+  });
 
   function select(item, move) {
     if (!leaveForm()) return;
@@ -423,13 +506,13 @@
   const LONG_FIELDS = ['주요손상', '비고'];
 
   const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
-  // 기본 칸은 6등분 격자에 놓아 스크롤 없이 한눈에 보이게 한다 (값은 차지하는 칸 수)
-  const BASIC_SPANS = { '시설물명': 4, '종류': 2, '등급': 2, '조사상태': 2, '관리주체': 2, '형식': 2,
-    '준공연도': 2, '최근점검일': 2, '연장(m)': 3, '높이(m)': 3 };
+  // 기본·제원 칸은 6등분 격자에 놓아 스크롤 없이 한눈에 보이게 한다 (값은 차지하는 칸 수)
+  const SPANS = { '시설물명': 4, '종류': 2, '주소': 4, '위도': 3, '경도': 3, '등급': 2, '조사상태': 2, '관리주체': 2,
+    '형식': 2, '준공연도': 2, '최근점검일': 2, '연장(m)': 3, '높이(m)': 3 };
   // 수정 화면의 칸 구성 (저장·엑셀 순서는 COLUMNS 그대로). 마지막 칸은 점검 이력
   const FORM_PAGES = [
-    ['기본', ['시설물명', '종류', '등급', '조사상태', '관리주체', '형식', '준공연도', '최근점검일', '연장(m)', '높이(m)']],
-    ['위치', ['주소', '위도', '경도']],
+    ['기본', ['시설물명', '종류', '주소', '위도', '경도']],
+    ['제원', ['등급', '조사상태', '관리주체', '형식', '준공연도', '최근점검일', '연장(m)', '높이(m)']],
     ['이력', []],
   ];
 
@@ -465,10 +548,10 @@
     return label;
   }
 
-  function historyFields(entry, number) {
+  function historyFields(entry) {
     const box = el('fieldset');
     box.classList.toggle('removed', entry.removed);
-    box.append(el('legend', entry.record ? `이력 ${number}` : '새 이력'));
+    box.setAttribute('aria-label', '전차 점검 이력');
     if (entry.removed) {
       box.append(el('p', '저장하면 삭제됩니다.'), button('삭제 취소', () => {
         entry.removed = false;
@@ -476,18 +559,20 @@
       }));
       return box;
     }
-    const grid = el('div', undefined, 'grid');
+    const grid = el('div', undefined, 'grid past');
     for (const name of HISTORY_COLUMNS.slice(1)) {
-      grid.append(field(name, entry.values, () => { entry.changed = true; }));
+      const label = field(name, entry.values, () => { entry.changed = true; });
+      if (name === '비고') label.querySelector('textarea').rows = 1;
+      grid.append(label);
     }
     box.append(grid);
     const del = button('이 이력 삭제', () => {
-      if (entry.record) { entry.removed = true; form.changed = true; }
-      else form.entries.splice(form.entries.indexOf(entry), 1);
+      entry.removed = true;
+      form.changed = true;
       renderDetail();
     });
     del.className = 'danger';
-    box.append(del);
+    if (entry.record) box.append(del);
     return box;
   }
 
@@ -512,43 +597,121 @@
     }
   }
 
-  function renderForm(panel) {
-    const box = el('form', undefined, 'edit');
-    const head = el('div', undefined, 'form-head');
-    head.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+  // 탭과 좌우로 넘기는 칸. state에 보던 칸(page)과 칸별 높이(tops)를 담아 다시 그려도 유지한다.
+  // restore()는 화면에 붙인 뒤에 부른다
+  function pager(box, titles, state) {
+    state.page = state.page || 0;
+    state.tops = state.tops || [];
     const tabs = el('div', undefined, 'form-tabs');
     tabs.setAttribute('role', 'tablist');
-    const pages = el('div', undefined, 'pages');
-    box.append(head, tabs, pages);
-    // 다시 그려도 보던 칸과 높이를 유지한다
-    const target = form;
-    target.page = target.page || 0;
-    target.tops = target.tops || [];
-    const mark = () => [...tabs.children].forEach((tab, i) => tab.setAttribute('aria-selected', i === target.page));
-    const left = (i) => pages.children[i].offsetLeft - pages.children[0].offsetLeft;
-
-    FORM_PAGES.forEach(([title, names], index) => {
+    const strip = el('div', undefined, 'pages');
+    box.append(tabs, strip);
+    const mark = () => [...tabs.children].forEach((tab, i) => tab.setAttribute('aria-selected', i === state.page));
+    const left = (i) => strip.children[i].offsetLeft - strip.children[0].offsetLeft;
+    const pages = titles.map((title, index) => {
       const tab = button(title, () => {
-        target.page = index;
+        state.page = index;
         mark();
-        pages.scrollTo({ left: left(index), behavior: 'smooth' });
+        strip.scrollTo({ left: left(index), behavior: 'smooth' });
       });
       tab.setAttribute('role', 'tab');
       tabs.append(tab);
       const page = el('div', undefined, 'page');
-      page.addEventListener('scroll', () => { target.tops[index] = page.scrollTop; });
-      pages.append(page);
+      page.addEventListener('scroll', () => { state.tops[index] = page.scrollTop; });
+      strip.append(page);
+      return page;
+    });
+    const restore = () => {
+      strip.scrollLeft = left(state.page);
+      pages.forEach((page, i) => { page.scrollTop = state.tops[i] || 0; });
+      mark();
+      // 옆으로 밀어 넘기면 위의 탭도 따라간다
+      let timer = 0;
+      strip.addEventListener('scroll', () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (!strip.clientWidth) return;
+          state.page = Math.max(0, Math.min(pages.length - 1, Math.round(strip.scrollLeft / left(1))));
+          mark();
+        }, 120);
+      });
+    };
+    return { pages, tabs, restore };
+  }
+
+  // 정보 창에서 보던 칸. 다른 시설물을 열면 처음 칸부터
+  let view = { item: null };
+
+  function renderView(panel, item) {
+    if (view.item !== item) view = { item };
+    const head = el('div', undefined, 'detail-head');
+    head.append(badge(item['등급']), el('h2', item['시설물명']),
+      button('전체 수정', () => openForm(item)), button('닫기', closeDetail));
+    panel.append(head);
+    const { pages: [info, photos, past], restore } = pager(panel,
+      ['정보', '사진', `이력 ${item.history.length}`], view);
+
+    const facts = table(COLUMNS
+      .filter((c) => !['시설물명', '주소', '위도', '경도', '등급'].includes(c) && item[c])
+      .map((c) => [c, item[c]]));
+    facts.className = 'facts';
+    for (const tr of facts.children) {
+      if (LONG_FIELDS.includes(tr.firstChild.textContent)) tr.className = 'wide';
+    }
+    info.append(facts);
+
+    let where = '좌표가 없습니다.';
+    if (item.byAddress) where = '주소로 찾은 위치입니다. (좌표는 저장하지 않습니다)';
+    else if (item.position) where = item.position.map((n) => n.toFixed(6)).join(', ');
+    else if (geoCache.get(cleanAddress(item['주소'])) === null) {
+      where = '주소로 위치를 찾지 못했습니다. 주소를 확인하거나 지도에서 지정해 주세요.';
+    }
+    const place = el('div', undefined, 'place');
+    const text = el('div');
+    if (item['주소']) text.append(el('p', item['주소'], 'address'));
+    text.append(el('p', where, 'coords'));
+    place.append(text);
+    if (phone && item.position) place.append(navButton(item));
+    info.append(place);
+
+    addPhotos(photos, item);
+
+    if (!item.history.length) past.append(el('p', '등록된 이력이 없습니다.'));
+    for (const record of item.history) {
+      const entry = el('div', undefined, 'history');
+      const title = el('div');
+      title.append(badge(normalizeGrade(record['등급'])),
+        el('strong', ` ${record['점검일'] || '날짜 없음'} ${record['점검종류'] || ''}`));
+      entry.append(title);
+      for (const col of LONG_FIELDS) {
+        if (record[col]) entry.append(el('div', `${col}: ${record[col]}`));
+      }
+      past.append(entry);
+    }
+    restore();
+  }
+
+  function renderForm(panel) {
+    const box = el('form', undefined, 'edit');
+    const head = el('div', undefined, 'form-head');
+    head.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+    box.append(head);
+    // 다시 그려도 보던 칸과 높이를 유지한다
+    const target = form;
+    const { pages, restore } = pager(box, FORM_PAGES.map(([title]) => title), target);
+
+    FORM_PAGES.forEach(([, names], index) => {
+      const page = pages[index];
       if (!names.length) return;
-      const grid = el('div', undefined, index ? 'grid' : 'grid basic');
+      const grid = el('div', undefined, 'grid basic');
       for (const name of names) {
         const label = field(name, form.values);
-        if (!index) label.style.gridColumn = `span ${BASIC_SPANS[name]}`;
+        label.style.gridColumn = `span ${SPANS[name]}`;
         grid.append(label);
         if (name === '주소') {
-          const search = button('주소 검색으로 위치 찾기', searchAddress);
-          search.className = 'wide';
+          const search = button('주소 검색', searchAddress);
+          search.className = 'search';
           grid.append(search);
-          if (form.note) grid.append(el('div', form.note, 'hint wide'));
         }
         if (name !== '경도') continue;
         const pick = button(editing ? '위치 지정 끝내기' : '위치 지정', () => {
@@ -562,19 +725,18 @@
         });
         pick.className = 'wide';
         grid.append(pick);
-        grid.append(el('div', '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.', 'hint wide'));
-        if (editing) grid.append(el('div', '지도를 누르거나 파란 핀을 끌면 위도·경도가 입력됩니다. ◎는 내 위치입니다.', 'hint wide'));
+        // 안내는 한 곳에만: 검색 결과 > 지정 중 안내 > 평소 안내
+        grid.append(el('div', form.note || (editing ? '지도를 누르거나 파란 핀을 끌어 지정합니다. ◎는 내 위치입니다.'
+          : '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.'), 'hint wide'));
       }
       page.append(grid);
     });
 
-    const history = pages.lastChild;
-    history.append(el('h3', '전차 점검 이력'));
-    history.append(button('+ 이력 추가', () => {
-      form.entries.unshift({ record: null, values: {}, changed: false, removed: false });
-      renderDetail();
-    }));
-    form.entries.forEach((entry, i) => history.append(historyFields(entry, i + 1)));
+    const history = pages[pages.length - 1];
+    // 전차 점검 한 건만 입력한다. 이력이 여러 건이면 가장 최근 것을 보여 주고 나머지는 그대로 둔다.
+    // 빈 칸으로 둔 새 이력은 저장하지 않는다
+    if (!form.entries.length) form.entries.push({ record: null, values: {}, changed: false, removed: false });
+    history.append(historyFields(form.entries[0]));
 
     if (form.row) {
       const remove = button('시설물 삭제', removeFacility);
@@ -587,19 +749,7 @@
     if (form.error) head.append(el('p', form.error, 'error'));
     box.addEventListener('submit', (event) => { event.preventDefault(); submitForm(); });
     panel.append(box);
-    pages.scrollLeft = left(target.page);
-    [...pages.children].forEach((page, i) => { page.scrollTop = target.tops[i] || 0; });
-    mark();
-    // 옆으로 밀어 넘기면 위의 탭도 따라간다
-    let timer = 0;
-    pages.addEventListener('scroll', () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!pages.clientWidth) return;
-        target.page = Math.max(0, Math.min(FORM_PAGES.length - 1, Math.round(pages.scrollLeft / left(1))));
-        mark();
-      }, 120);
-    });
+    restore();
   }
 
   async function submitForm() {
@@ -611,7 +761,7 @@
     if (result.error) {
       // 고쳐야 할 칸을 펼친다
       form.error = result.error;
-      form.page = /좌표/.test(result.error) ? 1 : /이력/.test(result.error) ? 2 : 0;
+      form.page = /이력/.test(result.error) ? 2 : 0;
       renderDetail();
       return;
     }
@@ -651,43 +801,11 @@
     panel.hidden = !selected && !form;
     panel.replaceChildren();
     panel.classList.toggle('editing', !!form);
+    panel.classList.toggle('paged', !form && !!selected);
     if (form) {
       renderForm(panel);
     } else if (selected) {
-      const head = el('div', undefined, 'detail-head');
-      head.append(badge(selected['등급']), el('h2', selected['시설물명']),
-        button('전체 수정', () => openForm(selected)), button('닫기', closeDetail));
-      panel.append(head);
-
-      panel.append(table(COLUMNS
-        .filter((c) => !['시설물명', '위도', '경도', '등급'].includes(c) && selected[c])
-        .map((c) => [c, selected[c]])));
-
-      panel.append(el('h3', '위치'));
-      let where = '좌표가 없습니다.';
-      if (selected.byAddress) where = '주소로 찾은 위치입니다. (좌표는 저장하지 않습니다)';
-      else if (selected.position) where = selected.position.map((n) => n.toFixed(6)).join(', ');
-      else if (geoCache.get(cleanAddress(selected['주소'])) === null) {
-        where = '주소로 위치를 찾지 못했습니다. 주소를 확인하거나 지도에서 지정해 주세요.';
-      }
-      panel.append(el('p', where));
-      if (phone && selected.position) panel.append(navButton(selected));
-
-      addPhotos(panel, selected);
-
-      panel.append(el('h3', `전차 점검 이력 (${selected.history.length}건)`));
-      if (!selected.history.length) panel.append(el('p', '등록된 이력이 없습니다.'));
-      for (const record of selected.history) {
-        const entry = el('div', undefined, 'history');
-        const title = el('div');
-        title.append(badge(normalizeGrade(record['등급'])),
-          el('strong', ` ${record['점검일'] || '날짜 없음'} ${record['점검종류'] || ''}`));
-        entry.append(title);
-        for (const col of LONG_FIELDS) {
-          if (record[col]) entry.append(el('div', `${col}: ${record[col]}`));
-        }
-        panel.append(entry);
-      }
+      renderView(panel, selected);
     }
     map.invalidateSize();
   }
@@ -706,7 +824,7 @@
     input.hidden = true;
     const label = el('label', '사진 추가', 'button');
     label.append(input);
-    panel.append(el('h3', '현장사진'), box, label);
+    panel.append(label, box);
 
     const fill = async () => {
       const photos = await Photos.list(key, temporary);
@@ -719,13 +837,14 @@
         photoUrls.push(url);
         const link = el('a');
         link.href = url;
-        link.target = '_blank';
+        const at = photos.indexOf(photo);
+        link.addEventListener('click', (event) => { event.preventDefault(); openViewer(photos, at, name); });
         const img = el('img');
         img.src = url;
         img.alt = `${name} 현장사진 ${photo.addedAt.slice(0, 10)}`;
         link.append(img);
         const wrap = el('div', undefined, 'photo');
-        const del = button('×', () => deletePhoto(photo, temporary).then(fill));
+        const del = button('×', () => deletePhoto(photo, temporary).then(fill).then(redrawPhotos));
         del.setAttribute('aria-label', '사진 삭제');
         wrap.append(link, del);
         box.append(wrap);
@@ -740,12 +859,18 @@
         try { await Photos.add(key, file, temporary); }
         catch (error) { console.error(error); failed++; }
       }
-      if (failed) say(`사진 ${failed}장을 저장하지 못했습니다.`);
       await fill();
+      redrawPhotos();
+      if (failed) say(`사진 ${failed}장을 저장하지 못했습니다.`);
     });
 
     try { await fill(); }
     catch (error) { console.error(error); box.append(el('span', '사진을 불러오지 못했습니다.')); }
+  }
+
+  function redrawPhotos() {
+    render(false);
+    if (routeOpen && plan) drawRoute(false);
   }
 
   async function deletePhoto(photo, temporary) {
@@ -1004,10 +1129,9 @@
       if (activeDay >= 0 && d !== activeDay) return;
       const color = DAY_COLORS[d % DAY_COLORS.length];
       day.stops.forEach(({ item }, i) => {
-        L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
-          .bindTooltip(el('span', item['시설물명']),
-            { permanent: true, direction: 'right', offset: [16, -18], className: 'name-label' })
+        const stop = L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
           .on('click', () => copyAddress(item)).addTo(routeLayer);
+        nameTag(stop, item, { offset: [16, -18] });
         bounds.push(item.position);
       });
       // 도로 경로는 실선, 직선거리는 점선

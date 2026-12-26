@@ -57,6 +57,7 @@
 
   root.Photos = {
     list, add, all, put, remove,
+    every: async (temporary) => (temporary ? [...memory.values()] : all()),
     removeTemporary: (id) => memory.delete(id),
     // match(facility)가 참인 사진을 고치거나(change가 새 이름) 지운다(change 없음)
     async update(match, change, temporary) {
