@@ -474,3 +474,10 @@ header #update[hidden] { display: none; }
   border-left: 4px solid var(--day); background: rgba(0, 0, 0, .03); box-shadow: none; text-align: left; }
 #route .all-card { --day: #3a3a3c; }
 #route .all-card strong { display: block; font-size: 13px; }
+/* 휴대폰에서 위치를 지정하는 동안: 저장·취소, 안내, 끝내기만 남기고 지도를 크게 */
+@media (max-width: 700px) {
+  #detail.editing.placing:not([hidden]) { height: auto; flex: 0 0 auto; padding-bottom: 8px; }
+  #detail.placing .form-tabs, #detail.placing .edit .grid > label, #detail.placing .edit button.search,
+  #detail.placing .page ~ .page { display: none; }
+  #detail.placing .page { padding-bottom: 0; }
+}

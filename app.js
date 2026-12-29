@@ -590,9 +590,14 @@
     return box;
   }
 
-  // 주소로 지도를 옮긴다. 정확한 지점은 사용자가 지도를 눌러 정한다(검색 결과는 저장하지 않는다)
-  async function searchAddress() {
+  // 주소로 찾은 곳을 위치로 넣는다. 근처일 수 있어 지도를 눌러 고친다 (저장해야 남고, 취소하면 이전 위치)
+  // pickOnFail: '위치 지정'에서 부른 경우, 못 찾아도 지도에서 바로 지정할 수 있게 한다
+  async function searchAddress(pickOnFail) {
     const target = form;
+    const fail = (note) => {
+      if (form === target && pickOnFail === true && !editing) startEditing();
+      show(note);
+    };
     const address = cleanAddress(target.values['주소']);
     const show = (note) => { if (form === target) { form.note = note; renderDetail(); } };
     if (!address) { show('주소를 먼저 입력해 주세요.'); return; }
@@ -601,13 +606,14 @@
       const found = geoCache.get(address) || await geocode(address);
       geoCache.set(address, found);
       if (form !== target) return;
-      if (!found) { show('주소를 찾지 못했습니다. 도로명이나 지번 주소를 확인해 주세요.'); return; }
+      if (!found) { fail('주소를 찾지 못했습니다. 지도를 눌러 지정할 수 있습니다.'); return; }
       stopEditing();
       startEditing(found);
-      show('찾은 곳으로 지도를 옮겼습니다. 지도에서 정확한 지점을 눌러 지정하세요.');
+      setPosition({ lat: found[0], lng: found[1] });
+      show('주소 위치를 넣었습니다. 정확한 지점을 지도에서 누르거나 핀을 끌어 고친 뒤 저장하세요.');
     } catch (error) {
       console.error(error);
-      show(`주소 검색 실패: ${error.message}`);
+      fail(`주소 검색 실패: ${error.message}`);
     }
   }
 
@@ -733,6 +739,7 @@
           // 위치가 아직 없을 때만 바로 내 위치를 잡는다 (있는 좌표는 덮어쓰지 않는다)
           const known = position(form.values['위도'], form.values['경도'])
             || geoCache.get(cleanAddress(form.values['주소']));
+          if (!known && cleanAddress(form.values['주소'])) { searchAddress(true); return; }
           startEditing();
           renderDetail();
           if (!known) placeHere();
@@ -816,6 +823,7 @@
     panel.replaceChildren();
     panel.classList.toggle('editing', !!form);
     panel.classList.toggle('paged', !form && !!selected);
+    panel.classList.toggle('placing', !!form && !!editing);
     if (form) {
       renderForm(panel);
     } else if (selected) {
