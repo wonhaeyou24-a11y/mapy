@@ -5,6 +5,13 @@
   const HISTORY_COLUMNS = ['시설물명', '점검일', '점검종류', '등급', '주요손상', '비고'];
   const HISTORY_SHEET = '점검이력';
 
+  // 여행 프로젝트(kind: 'travel'): 이름 열은 저장할 때 '시설물명', 엑셀에서는 '장소명'. 방문 기록은 장소마다 한 건
+  const TRAVEL_COLUMNS = ['시설물명', '종류', '주소', '위도', '경도', '메모', '영업시간', '예상비용',
+    '방문일', '별점', '한줄평'];
+  const ALL_COLUMNS = [...new Set([...COLUMNS, ...TRAVEL_COLUMNS])];
+  const TYPE_COLORS = { '관광지': '#1b7f3b', '맛집': '#e8590c', '카페': '#8b5e34', '숙소': '#6741d9', '기타': '#3b82c4' };
+  const columnsFor = (project) => (project && project.kind === 'travel' ? TRAVEL_COLUMNS : COLUMNS);
+
   const GRADE_COLORS = { A: '#1b7f3b', B: '#3b82c4', C: '#d99a00', D: '#e8590c', E: '#c92a2a' };
   const NO_GRADE_COLOR = '#777777';
 
@@ -62,7 +69,7 @@
     let skipped = 0;
     for (const row of rows) {
       const item = { row };
-      for (const col of COLUMNS) item[col] = text(row[col]);
+      for (const col of ALL_COLUMNS) item[col] = text(row[col]);
       const name = item['시설물명'];
       if (!name) { skipped++; continue; }
       if (seen.has(name)) duplicates.add(name);
@@ -332,15 +339,16 @@
   // row가 null이면 새 시설물. 문제가 있으면 { error }
   function saveFacility(project, row, values) {
     const next = {};
-    for (const col of COLUMNS) next[col] = text(values[col]);
+    for (const col of columnsFor(project)) next[col] = text(values[col]);
+    const noun = project.kind === 'travel' ? '장소' : '시설물';
     const name = next['시설물명'];
-    if (!name) return { error: '시설물명을 입력해 주세요.' };
+    if (!name) return { error: `${noun}명을 입력해 주세요.` };
     const oldName = row ? text(row['시설물명']) : '';
-    if (name !== oldName && nameUsed(project, name, row)) return { error: '같은 이름의 시설물이 있습니다.' };
+    if (name !== oldName && nameUsed(project, name, row)) return { error: project.kind === 'travel' ? '같은 이름의 장소가 있습니다.' : `같은 이름의 ${noun}이 있습니다.` };
     if ((next['위도'] || next['경도']) && !position(next['위도'], next['경도'])) {
       return { error: '좌표를 확인해 주세요. 위도 33~39, 경도 124~132이며 둘 다 적거나 둘 다 비웁니다.' };
     }
-    next['등급'] = normalizeGrade(next['등급']);
+    if ('등급' in next) next['등급'] = normalizeGrade(next['등급']);
 
     const target = row || {};
     // 같은 이름이 또 있으면 이력은 남은 쪽에 둔다
@@ -479,6 +487,33 @@
     return { project: { ...rest, id }, photos: photos.map((p) => ({ ...p, facility: photoKey(id, name(p.facility)) })) };
   }
 
+  // ---- 여행 장소 표 ----
+  // '장소명' 열이 있으면 여행 양식이다. force: 여행 프로젝트에 올릴 때는 '시설물명'·'이름' 열도 장소명으로 읽는다.
+  // 양식의 '예시)' 행은 넣지 않는다
+  function fromTravel(rows, force) {
+    if (!rows.length || !(force || '장소명' in rows[0])) return null;
+    return rows.map(({ '장소명': place, '이름': other, ...rest }) =>
+      ({ ...rest, '시설물명': text(place) || text(rest['시설물명']) || text(other) }))
+      .filter((row) => !row['시설물명'].startsWith('예시)'));
+  }
+  const travelSheetRow = ({ '시설물명': name, ...rest }) => ({ '장소명': name, ...rest });
+
+  // 같은 이름은 새 파일의 채워진 값으로 고치고, 새 이름은 뒤에 더한다. 원래 목록은 바꾸지 않는다
+  function mergePlaces(rows, incoming) {
+    const result = [...rows];
+    let added = 0;
+    let updated = 0;
+    for (const row of incoming) {
+      const name = text(row['시설물명']);
+      if (!name) continue;
+      const filled = Object.fromEntries(Object.entries(row).filter(([, value]) => text(value) !== ''));
+      const at = result.findIndex((r) => text(r['시설물명']) === name);
+      if (at < 0) { result.push(filled); added++; }
+      else { result[at] = { ...result[at], ...filled }; updated++; }
+    }
+    return { rows: result, added, updated };
+  }
+
   // ---- 주소로 위치 찾기 (브이월드 지오코더) ----
   const cleanAddress = (address) => String(address || '').trim().replace(/\s*(일원|일대)$/, '');
 
@@ -495,7 +530,8 @@
   const api = { moveProject, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, naverRoutes, navLink, NAV_APPS, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
-    fromDesk, deskBookFromJson };
+    fromDesk, deskBookFromJson,
+    TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow, mergePlaces };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Facility = api;
 })(this);

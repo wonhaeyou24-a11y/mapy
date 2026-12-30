@@ -2,7 +2,8 @@
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
     planRoute, planDays, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
-    saveAll, deleteFacility } = Facility;
+    saveAll, deleteFacility, TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow,
+    mergePlaces } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
   const $ = (id) => document.getElementById(id);
@@ -141,6 +142,16 @@
     return node;
   }
 
+  const travel = () => !isSample && data.kind === 'travel';
+  const noun = () => (travel() ? '장소' : '시설물');
+  const colorOf = (item) => (travel() ? TYPE_COLORS[item['종류']] : GRADE_COLORS[item['등급']]) || NO_GRADE_COLOR;
+  // 목록·정보 창의 작은 표시: 시설물은 등급, 여행은 종류의 첫 글자
+  function itemBadge(item) {
+    const node = badge(item['등급'], travel() ? (item['종류'] || '-').slice(0, 1) : '');
+    node.style.background = colorOf(item);
+    return node;
+  }
+
   function say(message) { $('status').textContent = message; }
 
   function save() {
@@ -170,6 +181,10 @@
     plan = null;
     pickingStart = false;
     parsed = parseRows(data.rows, data.history);
+    $('add-facility').textContent = `+ ${noun()} 추가`;
+    $('route').setAttribute('aria-label', travel() ? '여행 동선' : '조사 동선');
+    $('route').querySelector('h2').textContent = travel() ? '여행 동선' : '조사 동선';
+    $('route-toggle').querySelector('span').textContent = travel() ? '여행 ' : '조사 ';
     fillProjects();
     render(true);
     renderDetail();
@@ -332,7 +347,7 @@
         });
         li.append(check);
       }
-      li.append(badge(item['등급']), info);
+      li.append(itemBadge(item), info);
       li.addEventListener('click', () => select(item, true));
       $('list').append(li);
 
@@ -340,7 +355,7 @@
       const on = item === selected;
       const size = on ? 30 : 22;
       const dot = el('div', undefined, on ? 'dot on' : 'dot');
-      dot.style.setProperty('--c', GRADE_COLORS[item['등급']] || NO_GRADE_COLOR);
+      dot.style.setProperty('--c', colorOf(item));
       const marker = L.marker(item.position, {
         icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
         // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
@@ -497,7 +512,7 @@
     stopEditing();
     form = {
       row: item ? item.row : null,
-      values: item ? Object.fromEntries(COLUMNS.map((c) => [c, item[c]])) : {},
+      values: item ? Object.fromEntries(columnsFor(data).map((c) => [c, item[c]])) : {},
       entries: (item ? item.history : []).map((record) => ({
         record: record.source, changed: false, removed: false,
         values: { ...record, '등급': normalizeGrade(record['등급']) },
@@ -517,12 +532,18 @@
 
   const FIELD_OPTIONS = { '종류': ['옹벽', '절토사면'], '조사상태': ['예정', '완료'],
     '점검종류': ['정밀안전점검', '성능평가', '정기안전점검'] };
-  const LONG_FIELDS = ['주요손상', '비고'];
+  const LONG_FIELDS = ['주요손상', '비고', '메모'];
 
-  const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고'];
+  const WIDE_FIELDS = ['시설물명', '주소', '주요손상', '비고', '메모', '한줄평'];
   // 기본·제원 칸은 6등분 격자에 놓아 스크롤 없이 한눈에 보이게 한다 (값은 차지하는 칸 수)
   const SPANS = { '시설물명': 4, '종류': 2, '주소': 4, '위도': 3, '경도': 3, '등급': 2, '조사상태': 2, '관리주체': 2,
-    '형식': 2, '준공연도': 2, '최근점검일': 2, '연장(m)': 3, '높이(m)': 3 };
+    '형식': 2, '준공연도': 2, '최근점검일': 2, '연장(m)': 3, '높이(m)': 3,
+    '메모': 6, '영업시간': 3, '예상비용': 3, '방문일': 3, '별점': 3, '한줄평': 6 };
+  const TRAVEL_PAGES = [
+    ['기본', ['시설물명', '종류', '주소', '위도', '경도']],
+    ['정보', ['메모', '영업시간', '예상비용']],
+    ['방문 기록', ['방문일', '별점', '한줄평']],
+  ];
   // 수정 화면의 칸 구성 (저장·엑셀 순서는 COLUMNS 그대로). 마지막 칸은 점검 이력
   const FORM_PAGES = [
     ['기본', ['시설물명', '종류', '주소', '위도', '경도']],
@@ -532,6 +553,10 @@
 
   // 기본 항목 + 자료에 이미 있는 값. 엑셀에서 온 다른 값도 고를 수 있다
   function choices(name, value) {
+    if (name === '별점') return ['5', '4', '3', '2', '1'];
+    if (name === '종류' && travel()) {
+      return [...new Set([...Object.keys(TYPE_COLORS), ...data.rows.map((r) => r[name]), value].filter(Boolean))];
+    }
     if (name === '등급') return Object.keys(GRADE_COLORS);
     // 점검종류는 정해 둔 것만 고른다. 예전에 적힌 다른 종류는 그 이력에서만 그대로 보인다
     const used = name === '점검종류' ? [] : data.rows.map((r) => r[name]);
@@ -539,10 +564,10 @@
   }
 
   function field(name, values, onChange) {
-    const label = el('label', name);
+    const label = el('label', name === '시설물명' && travel() ? '장소명' : name);
     let input;
     if (WIDE_FIELDS.includes(name)) label.className = 'wide';
-    if (name === '등급' || FIELD_OPTIONS[name]) {
+    if (name === '등급' || name === '별점' || FIELD_OPTIONS[name]) {
       input = el('select');
       input.append(new Option(name === '등급' ? '없음' : '선택', ''),
         ...choices(name, values[name]).map((v) => new Option(v, v)));
@@ -550,7 +575,7 @@
       input = el(LONG_FIELDS.includes(name) ? 'textarea' : 'input');
       if (input.tagName === 'TEXTAREA') input.rows = 2;
     }
-    if (['점검일', '최근점검일'].includes(name)) input.placeholder = '2026-05-12';
+    if (['점검일', '최근점검일', '방문일'].includes(name)) input.placeholder = '2026-05-12';
     input.name = name;
     input.value = values[name] || '';
     input.addEventListener('input', () => {
@@ -665,13 +690,13 @@
   function renderView(panel, item) {
     if (view.item !== item) view = { item };
     const head = el('div', undefined, 'detail-head');
-    head.append(badge(item['등급']), el('h2', item['시설물명']),
+    head.append(itemBadge(item), el('h2', item['시설물명']),
       button('전체 수정', () => openForm(item)), button('닫기', closeDetail));
     panel.append(head);
     const { pages: [info, photos, past], restore } = pager(panel,
-      ['정보', '사진', `이력 ${item.history.length}`], view);
+      travel() ? ['정보', '사진'] : ['정보', '사진', `이력 ${item.history.length}`], view);
 
-    const facts = table(COLUMNS
+    const facts = table(columnsFor(data)
       .filter((c) => !['시설물명', '주소', '위도', '경도', '등급'].includes(c) && item[c])
       .map((c) => [c, item[c]]));
     facts.className = 'facts';
@@ -696,8 +721,8 @@
 
     addPhotos(photos, item);
 
-    if (!item.history.length) past.append(el('p', '등록된 이력이 없습니다.'));
-    for (const record of item.history) {
+    if (past && !item.history.length) past.append(el('p', '등록된 이력이 없습니다.'));
+    for (const record of past ? item.history : []) {
       const entry = el('div', undefined, 'history');
       const title = el('div');
       title.append(badge(normalizeGrade(record['등급'])),
@@ -714,13 +739,14 @@
   function renderForm(panel) {
     const box = el('form', undefined, 'edit');
     const head = el('div', undefined, 'form-head');
-    head.append(el('h2', form.row ? '전체 수정' : '시설물 추가'));
+    head.append(el('h2', form.row ? '전체 수정' : `${noun()} 추가`));
     box.append(head);
     // 다시 그려도 보던 칸과 높이를 유지한다
     const target = form;
-    const { pages, restore } = pager(box, FORM_PAGES.map(([title]) => title), target);
+    const formPages = travel() ? TRAVEL_PAGES : FORM_PAGES;
+    const { pages, restore } = pager(box, formPages.map(([title]) => title), target);
 
-    FORM_PAGES.forEach(([, names], index) => {
+    formPages.forEach(([, names], index) => {
       const page = pages[index];
       if (!names.length) return;
       const grid = el('div', undefined, 'grid basic');
@@ -753,14 +779,16 @@
       page.append(grid);
     });
 
-    const history = pages[pages.length - 1];
+    const history = travel() ? null : pages[pages.length - 1];
     // 전차 점검 한 건만 입력한다. 이력이 여러 건이면 가장 최근 것을 보여 주고 나머지는 그대로 둔다.
     // 빈 칸으로 둔 새 이력은 저장하지 않는다
-    if (!form.entries.length) form.entries.push({ record: null, values: {}, changed: false, removed: false });
-    history.append(historyFields(form.entries[0]));
+    if (history) {
+      if (!form.entries.length) form.entries.push({ record: null, values: {}, changed: false, removed: false });
+      history.append(historyFields(form.entries[0]));
+    }
 
     if (form.row) {
-      const remove = button('시설물 삭제', removeFacility);
+      const remove = button(`${noun()} 삭제`, removeFacility);
       remove.className = 'danger';
       head.append(remove);
     }
@@ -800,7 +828,7 @@
 
   async function removeFacility() {
     const item = selected;
-    if (!confirm(`'${item['시설물명']}' 시설물을 점검 이력·현장사진과 함께 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    if (!confirm(`'${item['시설물명']}' ${travel() ? '장소를 사진' : '시설물을 점검 이력·현장사진'}과 함께 삭제할까요? 되돌릴 수 없습니다.`)) return;
     const temporary = isSample;
     const projectId = data.id;
     form = null;
@@ -1227,7 +1255,7 @@
       info.append(el('span', item['시설물명']),
         el('small', d >= 0 ? `${d + 1}일차` : item.position ? '일정에 없음' : '위치 없음'));
       const open = button('', () => peek(item));
-      open.append(badge(item['등급']), info);
+      open.append(itemBadge(item), info);
       const li = el('li');
       li.append(open);
       list.append(li);
@@ -1485,13 +1513,18 @@
         Number(km.toFixed(1)), '운전시간(분)': min === undefined ? '' : Math.round(min),
     })));
     const book = XLSX.utils.book_new();
-    const sheet = XLSX.utils.json_to_sheet(rows);
+    const sheet = XLSX.utils.json_to_sheet(travel()
+      ? rows.map(({ '등급': unused, ...row }) => {
+        const { '일자': day, '순서': at, ...rest } = row;
+        return { '일자': day, '순서': at, ...travelSheetRow(rest) };
+      }) : rows);
     sheet['!cols'] = [8, 6, 20, 10, 26, 11, 11, 6, 26, 14].map((wch) => ({ wch }));
-    XLSX.utils.book_append_sheet(book, sheet, '조사일정');
-    XLSX.writeFile(book, '조사일정.xlsx');
+    const title = travel() ? '여행일정' : '조사일정';
+    XLSX.utils.book_append_sheet(book, sheet, title);
+    XLSX.writeFile(book, `${title}.xlsx`);
   });
 
-  function buildBook(rows, history) {
+  function buildBook(rows, history, isTravel) {
     const book = XLSX.utils.book_new();
     const add = (name, list, columns) => {
       const headers = [...new Set([...columns, ...list.flatMap(Object.keys)])];
@@ -1504,15 +1537,19 @@
         return copy;
       });
       const sheet = XLSX.utils.json_to_sheet(values, { header: headers });
-      sheet['!cols'] = headers.map((c) => ({ wch: ['주소', '주요손상', '비고'].includes(c) ? 26 : 13 }));
+      sheet['!cols'] = headers.map((c) => ({ wch: ['장소명', '주소', '주요손상', '비고', '메모', '한줄평'].includes(c) ? 26 : 13 }));
       XLSX.utils.book_append_sheet(book, sheet, name);
     };
-    add('시설물', rows, COLUMNS);
-    add(HISTORY_SHEET, history, HISTORY_COLUMNS);
+    if (isTravel) add('장소', rows.map(travelSheetRow), ['장소명', ...TRAVEL_COLUMNS.slice(1)]);
+    else {
+      add('시설물', rows, COLUMNS);
+      add(HISTORY_SHEET, history, HISTORY_COLUMNS);
+    }
     return book;
   }
 
-  function readBook(name, buffer) {
+  // asTravel: 지금 여행 프로젝트인지 (이름 열이 '장소명'이 아니어도 장소로 읽는다)
+  function readBook(name, buffer, asTravel) {
     if (/\.json$/i.test(name)) {
       const desk = deskBookFromJson(JSON.parse(new TextDecoder('utf-8').decode(buffer).replace(/^\uFEFF/, '')));
       return desk ? { ...fromDesk(desk), dirty: true } : { rows: [], history: [] };
@@ -1527,6 +1564,8 @@
       : []);
     const desk = fromDesk(Object.fromEntries(book.SheetNames.map((s) => [s, read(s)])));
     if (desk) return { ...desk, dirty: true };
+    const places = fromTravel(read(book.SheetNames[0]), asTravel);
+    if (places) return { rows: places, history: [], dirty: true, kind: 'travel' };
     return {
       rows: read(book.SheetNames.find((s) => s !== HISTORY_SHEET)),
       history: read(book.SheetNames.find((s) => s === HISTORY_SHEET)),
@@ -1543,9 +1582,12 @@
     try {
       const next = { rows: [], history: [], dirty: false };
       const unread = [];
+      const asTravel = current().kind === 'travel';
+      const kinds = new Set();
       for (const file of chosen) {
-        const part = readBook(file.name, await file.arrayBuffer());
+        const part = readBook(file.name, await file.arrayBuffer(), asTravel);
         if (!parseRows(part.rows).items.length) { unread.push(file.name); continue; }
+        kinds.add(part.kind || '');
         next.rows.push(...part.rows);
         next.history.push(...part.history);
         next.dirty = next.dirty || part.dirty;
@@ -1554,12 +1596,23 @@
         alert(`시설물을 읽지 못한 파일 ${unread.length}개\n${unread.join('\n')}`);
       }
       if (!next.rows.length) {
-        say('읽을 시설물이 없습니다. 첫 번째 시트에 "시설물명" 열이 있거나 데스크 자료수집 자료여야 합니다.');
+        say('읽을 자료가 없습니다. 첫 번째 시트에 "시설물명"(여행은 "장소명") 열이 있거나 데스크 자료수집 자료여야 합니다.');
         return;
       }
+      if (kinds.size > 1) { say('여행 장소 파일과 시설물 파일은 따로 올려 주세요.'); return; }
+      next.kind = [...kinds][0] || undefined;
       const project = current();
-      if (project.rows.length && !confirm(
-        `'${project.name}' 프로젝트의 시설물 ${project.rows.length}곳을 파일 내용으로 바꿀까요?${unsaved(project)}`)) return;
+      // 여행 장소는 조사하는 대로 더해 넣는다. 시설물 자료는 파일 내용으로 바꾼다
+      if (next.kind === 'travel' && (project.kind === 'travel' || !project.rows.length)) {
+        const merged = mergePlaces(project.kind === 'travel' ? project.rows : [], next.rows);
+        if (project.rows.length && !confirm(
+          `'${project.name}'에 새 장소 ${merged.added}곳을 더하고, 같은 이름 ${merged.updated}곳은 파일 내용으로 고칠까요?`)) return;
+        next.rows = merged.rows;
+        next.history = [];
+        next.dirty = true;
+      } else if (project.rows.length && !confirm(
+        `'${project.name}' 프로젝트의 ${project.kind === 'travel' ? '장소' : '시설물'} ${project.rows.length}곳을 파일 내용으로 바꿀까요?`
+        + `${next.kind !== project.kind ? '\n프로젝트 종류도 파일에 맞춰 바뀝니다.' : ''}${unsaved(project)}`)) return;
       Object.assign(project, next);
       show(project, false);
       save();
@@ -1570,8 +1623,10 @@
   });
 
   // ---- 프로젝트 ----
-  function askName(title, value) {
+  function askName(title, value, pickKind = false) {
     const dialog = $('name-dialog');
+    $('name-kind-row').hidden = !pickKind;
+    $('name-kind').value = '';
     $('name-title').textContent = title;
     $('name-input').value = value;
     dialog.returnValue = '';
@@ -1601,9 +1656,10 @@
   });
   $('project-new').addEventListener('click', async () => {
     if (!leaveForm()) return;
-    const name = await askName('새 프로젝트 이름', '');
+    const name = await askName('새 프로젝트 이름', '', true);
     if (!name) return;
     const project = newProject(name, crypto.randomUUID());
+    if ($('name-kind').value) project.kind = $('name-kind').value;
     store.projects.push(project);
     openProject(project.id);
   });
@@ -1617,7 +1673,7 @@
   });
   $('project-delete').addEventListener('click', async () => {
     const project = current();
-    if (!confirm(`'${project.name}' 프로젝트를 시설물 ${project.rows.length}곳, 점검 이력, 현장사진과 함께 삭제할까요? 되돌릴 수 없습니다.${unsaved(project)}`)) return;
+    if (!confirm(`'${project.name}' 프로젝트를 ${project.kind === 'travel' ? '장소' : '시설물'} ${project.rows.length}곳과 기록·사진까지 함께 삭제할까요? 되돌릴 수 없습니다.${unsaved(project)}`)) return;
     form = null;
     store.projects.splice(store.projects.indexOf(project), 1);
     openProject(store.projects[0].id);
@@ -1641,15 +1697,32 @@
   });
   $('sample').addEventListener('click', () => { if (leaveForm()) show(sampleData(), true); });
 
+  // 여행 양식: 자료를 모아 이 칸에 맞춰 적으면 그대로 올릴 수 있다
+  function travelTemplate() {
+    const book = buildBook([
+      { '시설물명': '예시) 성산일출봉', '종류': '관광지', '주소': '제주특별자치도 서귀포시 성산읍 일출로 284-12',
+        '메모': '아침 일찍 가기', '영업시간': '07:00~20:00', '예상비용': '5,000원' },
+      { '시설물명': '예시) 동문시장', '종류': '맛집', '주소': '제주특별자치도 제주시 관덕로14길 20' },
+    ], [], true);
+    const guide = XLSX.utils.aoa_to_sheet([['열 이름', '적는 법'], ['장소명', '반드시 적습니다. 같은 이름은 새 내용으로 고칩니다'],
+      ['종류', Object.keys(TYPE_COLORS).join(', ')], ['주소', '도로명이나 지번 주소 (가게 이름만으로는 위치를 못 찾습니다)'],
+      ['위도 · 경도', '알면 적고, 모르면 둘 다 비웁니다 (국내만)'], ['방문일', '2026-05-12'], ['별점', '1~5'],
+      ['예시 행', "'예시)'로 시작하는 행은 올릴 때 넣지 않습니다"]]);
+    guide['!cols'] = [{ wch: 14 }, { wch: 60 }];
+    XLSX.utils.book_append_sheet(book, guide, '작성안내');
+    XLSX.writeFile(book, '여행장소_양식.xlsx');
+  }
+
   $('template').addEventListener('click', () => {
+    if (travel()) { travelTemplate(); return; }
     const sample = sampleData();
     XLSX.writeFile(buildBook(sample.rows, sample.history), '시설물목록_양식.xlsx');
   });
 
   $('export').addEventListener('click', () => {
     if (!data.rows.length) { say('내보낼 자료가 없습니다.'); return; }
-    const filename = `${data.name.replace(/[\\/:*?"<>|]/g, '_')}_시설물목록.xlsx`;
-    XLSX.writeFile(buildBook(data.rows, data.history), filename);
+    const filename = `${data.name.replace(/[\\/:*?"<>|]/g, '_')}_${noun()}목록.xlsx`;
+    XLSX.writeFile(buildBook(data.rows, data.history, travel()), filename);
     data.dirty = false;
     save();
     render(false);
