@@ -1,9 +1,9 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
-    planRoute, planDays, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
+    planRoute, planDays, packPlan, unpackPlan, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility, TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow,
-    mergePlaces } = Facility;
+    mergeImport } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
   const $ = (id) => document.getElementById(id);
@@ -156,8 +156,110 @@
 
   function save() {
     if (isSample) return true;
+    keepStorage();
+    updateBackupState();
     try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); return true; }
     catch { say('브라우저에 저장하지 못했습니다. 엑셀로 내보내 두세요.'); return false; }
+  }
+
+  // ---- 자료 보호 ----
+  // 브라우저가 공간이 모자라거나 오래 안 썼다고 자료를 지우지 않게 요청한다 (받아들일지는 브라우저가 정한다)
+  let askedKeep = false;
+  function keepStorage() {
+    if (askedKeep || !isWeb || !store.projects.some((p) => p.rows.length)) return;
+    askedKeep = true;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(console.error);
+  }
+
+  const BACKUP_KEY = 'facility-map-backup-at';
+  // 백업한 적이 없거나 7일이 지나면 설정 버튼에 빨간 점을 붙인다
+  function updateBackupState() {
+    const last = Date.parse(localStorage.getItem(BACKUP_KEY) || '');
+    const days = Math.floor((Date.now() - last) / 86400000);
+    const hasData = store.projects.some((p) => p.rows.length);
+    $('backup-state').textContent = Number.isNaN(last) ? '아직 백업하지 않았습니다.'
+      : `마지막 백업: ${new Date(last).toLocaleDateString('ko-KR')} (${days > 0 ? `${days}일 전` : '오늘'})`;
+    $('backup-state').hidden = !hasData && Number.isNaN(last);
+    $('backup-state').closest('.menu').querySelector('summary')
+      .classList.toggle('due', hasData && !(days < 7));
+  }
+
+  // ---- 동선 저장: 앱을 새로 열어도 프로젝트별 일정과 체크가 남는다 ----
+  const TRIP_KEY = 'facility-map-trips';
+  // 저장해 둔 동선을 아직 되살리지 못한 동안에는 덮어쓰지 않는다
+  let pendingTrip = null;
+
+  function saveTrip() {
+    if (isSample || pendingTrip) return;
+    const trips = readJson(TRIP_KEY) || {};
+    if (!targets.size && !plan && !routeOpen) delete trips[data.id];
+    else {
+      trips[data.id] = {
+        targets: [...targets].map((i) => i['시설물명']),
+        open: routeOpen,
+        day: activeDay,
+        perDay: $('per-day').value,
+        returnHome: $('return-home').checked,
+        start: startAddress ? { address: startAddress } : start,
+        road: !!(planContext && planContext.road),
+        plan: plan && packPlan(plan, !!startAddress),
+      };
+    }
+    try { localStorage.setItem(TRIP_KEY, JSON.stringify(trips)); }
+    catch {
+      // 공간이 모자라면 도로선은 빼고 저장한다
+      for (const trip of Object.values(trips)) for (const day of trip.plan || []) delete day.line;
+      try { localStorage.setItem(TRIP_KEY, JSON.stringify(trips)); }
+      catch (error) { console.error(error); }
+    }
+  }
+
+  async function restoreTrip() {
+    const trip = pendingTrip;
+    if (!trip) return;
+    const names = new Set([...trip.targets, ...(trip.plan || []).flatMap((day) => day.stops.map((s) => s.name))]);
+    // 주소로 찾는 중인 곳이 있으면 다 찾은 뒤에 다시 온다
+    if (parsed.items.some((i) => names.has(i['시설물명']) && !i.position && cleanAddress(i['주소'])
+      && geoCache.get(cleanAddress(i['주소'])) === undefined)) return;
+
+    let from = null;
+    let address = '';
+    if (Array.isArray(trip.start)) from = position(...trip.start);
+    else if (trip.start && trip.start.address) {
+      address = trip.start.address;
+      try { from = geoCache.get(address) || await geocode(address); }
+      catch (error) { console.error(error); return; }
+      if (pendingTrip !== trip) return;
+      if (from) geoCache.set(address, from);
+    }
+    pendingTrip = null;
+    for (const item of parsed.items) if (item.position && trip.targets.includes(item['시설물명'])) targets.add(item);
+    $('per-day').value = trip.perDay;
+    $('return-home').checked = trip.returnHome;
+    plan = trip.plan && from ? unpackPlan(trip.plan, parsed.items, from, trip.returnHome) : null;
+    if (plan) {
+      start = from;
+      startAddress = address;
+      planContext = { from, road: trip.road, cost: undefined,
+        options: { perDay: Number(trip.perDay), returnHome: trip.returnHome } };
+      activeDay = trip.day < plan.length ? trip.day : -1;
+    }
+    if (trip.open && !selected && !form) routeOpen = true;
+    render(false);
+    renderRoute();
+    if (plan && routeOpen) drawRoute(true);
+
+    // 저장하지 않은 도로선은 다시 받는다. 인터넷이 없으면 점선으로 둔다
+    if (!plan || !trip.road || plan.every((day) => day.line)) return;
+    const token = planToken;
+    const copy = plan.map((day) => ({ ...day, stops: day.stops.map((stop) => ({ ...stop })) }));
+    try {
+      const next = await toRoad(copy, from, trip.returnHome, roadGet);
+      if (token !== planToken) return;
+      plan = next;
+      renderRoute();
+      if (routeOpen) drawRoute(false);
+    } catch (error) { console.error(error); }
   }
 
   function fillProjects() {
@@ -179,7 +281,12 @@
     selected = null;
     targets.clear();
     plan = null;
+    planContext = null;
+    planToken++;
+    activeDay = -1;
+    onList = false;
     pickingStart = false;
+    pendingTrip = sample ? null : (readJson(TRIP_KEY) || {})[next.id] || null;
     parsed = parseRows(data.rows, data.history);
     $('add-facility').textContent = `+ ${noun()} 추가`;
     $('route').setAttribute('aria-label', travel() ? '여행 동선' : '조사 동선');
@@ -189,6 +296,7 @@
     render(true);
     renderDetail();
     renderRoute();
+    restoreTrip();
   }
 
   // 편집한 뒤: 필터는 두고 다시 읽어 row의 시설물을 선택한다
@@ -287,6 +395,7 @@
     locating = false;
     render(!selected && !form && !routeOpen);
     if (!form) renderDetail();
+    restoreTrip();
   }
 
   // 동선용 전체 선택: 목록에 보이고 위치가 있는 곳
@@ -1019,6 +1128,7 @@
 
   function dropPlan() {
     planToken++;
+    pendingTrip = null;
     plan = null;
     activeDay = -1;
     onList = false;
@@ -1231,7 +1341,7 @@
     activeDay = day;
     if (scroll) scrollToCard(cardIndex(), 'smooth');
     markDay();
-    if (changed) drawRoute(true);
+    if (changed) { drawRoute(true); saveTrip(); }
   }
 
   // 동선을 둔 채로 시설물 정보를 본다
@@ -1292,10 +1402,17 @@
     const groups = plan.map((day) => day.stops.map((stop) => stop.item));
     groups[fromDay] = groups[fromDay].filter((other) => other !== item);
     groups[toDay] = [...(groups[toDay] || []), item];
-    const { from, options, cost, road } = planContext;
+    const { from, options, road } = planContext;
+    let { cost } = planContext;
     const token = ++planToken;
     for (const select of $('days').querySelectorAll('select')) select.disabled = true;
     say('동선을 다시 계산하는 중입니다…');
+    if (road && !cost) {
+      try {
+        cost = await roadCost([from, ...groups.flat().map((i) => i.position)], roadGet);
+        planContext.cost = cost;
+      } catch (error) { console.error(error); }
+    }
     let next = planDays(from, groups, { ...options, cost });
     let problem = '';
     if (road) {
@@ -1344,6 +1461,7 @@
     for (const b of $('nav-app').querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.app === navApp);
     $('route').classList.toggle('results', !!plan);
     updateHere();
+    saveTrip();
     $('pick-start').textContent = pickingStart ? '지정 끝내기' : '위치 지정';
     if (!routeOpen) { drawRoute(false); map.invalidateSize(); return; }
 
@@ -1564,7 +1682,8 @@
       : []);
     const desk = fromDesk(Object.fromEntries(book.SheetNames.map((s) => [s, read(s)])));
     if (desk) return { ...desk, dirty: true };
-    const places = fromTravel(read(book.SheetNames[0]), asTravel);
+    const facilityBook = book.SheetNames.some((s) => s === '시설물' || s === HISTORY_SHEET);
+    const places = fromTravel(read(book.SheetNames[0]), asTravel && !facilityBook);
     if (places) return { rows: places, history: [], dirty: true, kind: 'travel' };
     return {
       rows: read(book.SheetNames.find((s) => s !== HISTORY_SHEET)),
@@ -1602,17 +1721,29 @@
       if (kinds.size > 1) { say('여행 장소 파일과 시설물 파일은 따로 올려 주세요.'); return; }
       next.kind = [...kinds][0] || undefined;
       const project = current();
-      // 여행 장소는 조사하는 대로 더해 넣는다. 시설물 자료는 파일 내용으로 바꾼다
-      if (next.kind === 'travel' && (project.kind === 'travel' || !project.rows.length)) {
-        const merged = mergePlaces(project.kind === 'travel' ? project.rows : [], next.rows);
-        if (project.rows.length && !confirm(
-          `'${project.name}'에 새 장소 ${merged.added}곳을 더하고, 같은 이름 ${merged.updated}곳은 파일 내용으로 고칠까요?`)) return;
-        next.rows = merged.rows;
-        next.history = [];
-        next.dirty = true;
-      } else if (project.rows.length && !confirm(
-        `'${project.name}' 프로젝트의 ${project.kind === 'travel' ? '장소' : '시설물'} ${project.rows.length}곳을 파일 내용으로 바꿀까요?`
-        + `${next.kind !== project.kind ? '\n프로젝트 종류도 파일에 맞춰 바뀝니다.' : ''}${unsaved(project)}`)) return;
+      const isTravel = next.kind === 'travel';
+      next.edits = {};
+      if (project.rows.length) {
+        if (isTravel !== (project.kind === 'travel')) {
+          alert(`${isTravel ? '여행 장소' : '시설물'} 파일은 '${project.name}' 프로젝트에 올릴 수 없습니다.\n`
+            + `[프로젝트] → [새 프로젝트]에서 ${isTravel ? '여행' : '시설물 조사'} 프로젝트를 만들어 올려 주세요.`);
+          return;
+        }
+        // 여행 장소는 조사하는 대로 더해 넣는다. 시설물 목록은 파일을 따른다
+        let merged = mergeImport(project, next, { partial: isTravel });
+        if (!confirm(isTravel
+          ? `'${project.name}'에 새 장소 ${merged.added}곳을 더하고, 같은 이름 ${merged.updated}곳은 파일 내용으로 고칠까요?`
+          : `'${project.name}' 프로젝트의 시설물 ${project.rows.length}곳을 파일의 ${next.rows.length}곳으로 바꿀까요?\n`
+            + `파일의 빈 칸은 지금 값을 둡니다.${unsaved(project)}`)) return;
+        // 취소(Esc)가 안전한 쪽이 되게 묻는다
+        if (merged.conflicts && !confirm(`앱에서 고치거나 더한 ${merged.conflicts}곳이 파일과 다릅니다. 파일 내용으로 덮어쓸까요?\n\n`
+          + `확인: 파일 내용으로 덮어씁니다\n취소: 앱에서 고친 값을 남깁니다`)) {
+          merged = mergeImport(project, next, { partial: isTravel, keep: true });
+          next.dirty = true;
+        }
+        Object.assign(next, { rows: merged.rows, history: merged.history, edits: merged.edits,
+          dirty: next.dirty || isTravel });
+      }
       Object.assign(project, next);
       show(project, false);
       save();
@@ -1782,6 +1913,8 @@
       const photos = await Photos.all();
       const parts = await backupParts(store.projects, photos, store.currentId, startAddress ? null : start);
       download(new Blob(parts, { type: 'application/octet-stream' }), `시설물지도_백업_${today()}.fmbak`);
+      localStorage.setItem(BACKUP_KEY, new Date().toISOString());
+      updateBackupState();
       say(`백업 파일을 저장했습니다: 프로젝트 ${store.projects.length}개, 사진 ${photos.length}장 (다운로드 폴더)`);
     } catch (error) {
       console.error(error);
@@ -1907,7 +2040,7 @@
     if (isSample) { openProject(store.currentId); return; }
     const project = current();
     if (!confirm(`'${project.name}' 프로젝트의 시설물·이력·현장사진을 모두 지울까요? 되돌릴 수 없습니다.${unsaved(project)}`)) return;
-    Object.assign(project, { rows: [], history: [], dirty: false });
+    Object.assign(project, { rows: [], history: [], edits: {}, dirty: false });
     show(project, false);
     save();
     try { await Photos.update((key) => inProject(key, project.id), null, false); }

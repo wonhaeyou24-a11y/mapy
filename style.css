@@ -164,6 +164,7 @@ aside { background: var(--sidebar); border-right: 1px solid var(--line); }
 dialog { border: 0; border-radius: 12px; padding: 20px; background: #f6f6f8;
   box-shadow: 0 0 0 .5px rgba(0, 0, 0, .2), 0 20px 60px rgba(0, 0, 0, .3); }
 dialog::backdrop { background: rgba(0, 0, 0, .2); }
+dialog .row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 .leaflet-container { font-family: inherit; }
 .leaflet-bar, .leaflet-control-layers { border: 0 !important; border-radius: 9px !important;
   background: rgba(255, 255, 255, .85); backdrop-filter: blur(16px); overflow: hidden;
@@ -292,6 +293,11 @@ header #update { background: #ff3b30; border-color: #ff3b30; color: #fff; font-w
 header #update[hidden] { display: none; }
 #version { display: block; padding: 6px 12px; color: var(--sub); font-size: 11px; }
 #version[hidden] { display: none; }
+#backup-state { display: block; padding: 4px 12px 6px; color: var(--sub); font-size: 11px; }
+#backup-state[hidden] { display: none; }
+header .menu summary.due { position: relative; }
+header .menu summary.due::before { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px;
+  border-radius: 50%; background: #ff3b30; }
 
 /* 휴대폰: 지도 출처 표시는 화면 맨 아래에 둔다 */
 #map-credit:empty { display: none; }

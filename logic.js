@@ -279,6 +279,35 @@
     });
   }
 
+  // 짠 일정을 저장할 모양으로. 주소로 찾은 좌표는 남기지 않으며(브이월드 조건),
+  // 그런 곳을 지나는 일차는 도로선도 빼고 다시 받는다
+  function packPlan(days, startByAddress) {
+    return days.map(({ stops, backKm, backMin, totalKm, totalMin, line }) => ({
+      backKm, backMin, totalKm, totalMin,
+      line: startByAddress || stops.some(({ item }) => item.byAddress) ? undefined : line,
+      stops: stops.map(({ item, km, min }) => ({
+        name: item['시설물명'], at: item.byAddress ? '' : item.position.join(), km, min })),
+    }));
+  }
+
+  // 저장한 일정을 지금 목록에 맞춰 되살린다. 없어지거나 위치가 바뀐 곳이 있으면 null
+  function unpackPlan(saved, items, start, returnHome) {
+    let from = start;
+    const days = [];
+    for (const day of saved) {
+      const stops = [];
+      for (const { name, at, km, min } of day.stops) {
+        const item = items.find((i) => i['시설물명'] === name);
+        if (!item || !item.position || (at && at !== item.position.join())) return null;
+        stops.push({ item, km, min });
+      }
+      if (!stops.length) return null;
+      days.push({ ...day, from, stops });
+      from = returnHome ? start : stops[stops.length - 1].item.position;
+    }
+    return days;
+  }
+
   // 네이버지도 앱 길찾기. 출발지(slat·slng)를 빼면 앱이 현재 위치에서 출발한다.
   // 경유 5곳 + 도착 1곳까지라 긴 일정은 여러 개로 나눈다
   function naverRoutes(stops, appname) {
@@ -350,6 +379,14 @@
     }
     if ('등급' in next) next['등급'] = normalizeGrade(next['등급']);
 
+    // 앱에서 고친 열을 적어 둔다 (파일을 다시 올릴 때 남길 수 있게)
+    const before = (row && project.edits && project.edits[oldName]) || {};
+    const changed = row ? columnsFor(project).filter((col) => col !== '시설물명'
+      && (col === '등급' ? normalizeGrade(row[col]) : text(row[col])) !== next[col]) : [];
+    if (changed.includes('위도') || changed.includes('경도')) changed.push('위도', '경도');
+    const mark = { ...before, cols: [...new Set([...(before.cols || []), ...changed])],
+      added: !!(before.added || !row || name !== oldName) };
+
     const target = row || {};
     // 같은 이름이 또 있으면 이력은 남은 쪽에 둔다
     const moveHistory = oldName && oldName !== name && !nameUsed(project, oldName, row);
@@ -359,6 +396,10 @@
       for (const record of project.history) {
         if (text(record['시설물명']) === oldName) record['시설물명'] = name;
       }
+    }
+    if (mark.cols.length || mark.added || mark.history) {
+      project.edits = { ...project.edits, [name]: mark };
+      if (moveHistory) delete project.edits[oldName];
     }
     project.dirty = true;
     return { row: target, oldName: moveHistory ? oldName : '', name };
@@ -370,6 +411,7 @@
     const shared = nameUsed(project, name, row);
     project.rows.splice(project.rows.indexOf(row), 1);
     if (!shared) project.history = project.history.filter((r) => text(r['시설물명']) !== name);
+    if (!shared && project.edits) delete project.edits[name];
     project.dirty = true;
     return { removedName: shared ? '' : name };
   }
@@ -399,6 +441,10 @@
       // 기존 이력의 시설물명은 saveFacility가 이미 맞춰 두었다
       else saveHistory(project, entry.record,
         entry.record ? entry.record['시설물명'] : result.name, entry.values);
+    }
+    if (todo.length) {
+      project.edits = { ...project.edits,
+        [result.name]: { cols: [], ...(project.edits || {})[result.name], history: true } };
     }
     return result;
   }
@@ -491,27 +537,76 @@
   // '장소명' 열이 있으면 여행 양식이다. force: 여행 프로젝트에 올릴 때는 '시설물명'·'이름' 열도 장소명으로 읽는다.
   // 양식의 '예시)' 행은 넣지 않는다
   function fromTravel(rows, force) {
-    if (!rows.length || !(force || '장소명' in rows[0])) return null;
+    // 시설물 조사에만 있는 열이 있으면 여행 프로젝트에서도 장소로 읽지 않는다
+    const facility = ['관리주체', '등급', '연장(m)', '높이(m)', '준공연도', '조사상태'];
+    if (!rows.length || !('장소명' in rows[0] || (force && !facility.some((col) => col in rows[0])))) return null;
     return rows.map(({ '장소명': place, '이름': other, ...rest }) =>
       ({ ...rest, '시설물명': text(place) || text(rest['시설물명']) || text(other) }))
       .filter((row) => !row['시설물명'].startsWith('예시)'));
   }
   const travelSheetRow = ({ '시설물명': name, ...rest }) => ({ '장소명': name, ...rest });
 
-  // 같은 이름은 새 파일의 채워진 값으로 고치고, 새 이름은 뒤에 더한다. 원래 목록은 바꾸지 않는다
-  function mergePlaces(rows, incoming) {
-    const result = [...rows];
+  // 파일을 다시 올릴 때 합치기. project.edits = { 이름: { cols: 앱에서 고친 열, added, history } }
+  // 같은 이름은 파일의 채워진 값으로 고치고 빈 칸은 앱의 값을 둔다. keep이면 앱에서 고치거나 더한 것은 남긴다.
+  // partial(여행): 파일에 없는 곳도 모두 남긴다. 아니면 목록은 파일을 따른다.
+  // conflicts는 앱에서 손댄 것이 파일과 다른 곳의 수. 원래 자료는 바꾸지 않는다
+  function mergeImport(project, file, { keep = false, partial = false } = {}) {
+    const { rows, history = [], edits = {} } = project;
+    const nameOf = (r) => text(r['시설물명']);
+    const of = (list, name) => list.filter((r) => nameOf(r) === name);
+    const same = (a, b) => JSON.stringify(a.map((r) => HISTORY_COLUMNS.map((c) => text(r[c]))))
+      === JSON.stringify(b.map((r) => HISTORY_COLUMNS.map((c) => text(r[c]))));
+    const result = partial ? [...rows] : [];
+    const names = new Set();
+    const touched = new Set();
+    const marks = partial ? { ...edits } : {};
     let added = 0;
     let updated = 0;
-    for (const row of incoming) {
-      const name = text(row['시설물명']);
-      if (!name) continue;
+    for (const row of file.rows) {
+      const name = nameOf(row);
+      if (!name) { if (!partial) result.push(row); continue; }
+      names.add(name);
       const filled = Object.fromEntries(Object.entries(row).filter(([, value]) => text(value) !== ''));
-      const at = result.findIndex((r) => text(r['시설물명']) === name);
-      if (at < 0) { result.push(filled); added++; }
-      else { result[at] = { ...result[at], ...filled }; updated++; }
+      const at = result.findIndex((r) => nameOf(r) === name);
+      const prev = partial ? result[at] : rows.find((r) => nameOf(r) === name);
+      if (!prev) { result.push(filled); added++; continue; }
+      updated++;
+      const next = { ...prev, ...filled };
+      // 주소가 바뀌었는데 좌표가 없으면 예전 좌표는 맞지 않는다
+      if (!filled['위도'] && !filled['경도'] && filled['주소'] && text(prev['주소'])
+        && text(filled['주소']) !== text(prev['주소'])) Object.assign(next, { '위도': '', '경도': '' });
+      const mine = edits[name];
+      for (const col of (mine && mine.cols) || []) {
+        if (text(prev[col]) === text(next[col])) continue;
+        touched.add(name);
+        if (keep) next[col] = prev[col];
+      }
+      if (keep && mine) marks[name] = mine; else delete marks[name];
+      if (partial) result[at] = next; else result.push(next);
     }
-    return { rows: result, added, updated };
+    if (partial) return { rows: result, history, edits: marks, added, updated, conflicts: touched.size };
+
+    // 앱에서 더한 곳이 파일에 없는 경우
+    for (const row of rows) {
+      const name = nameOf(row);
+      if (names.has(name) || !(edits[name] && edits[name].added)) continue;
+      touched.add(name);
+      if (!keep) continue;
+      result.push(row);
+      names.add(name);
+      marks[name] = edits[name];
+    }
+    const records = [];
+    for (const name of names) {
+      const mine = of(history, name);
+      const theirs = of(file.history, name);
+      if (edits[name] && edits[name].history && !same(mine, theirs)) {
+        touched.add(name);
+        if (keep) marks[name] = edits[name];
+        records.push(...(keep ? mine : theirs));
+      } else records.push(...(theirs.length ? theirs : mine));
+    }
+    return { rows: result, history: records, edits: marks, added, updated, conflicts: touched.size };
   }
 
   // ---- 주소로 위치 찾기 (브이월드 지오코더) ----
@@ -528,10 +623,10 @@
   }
 
   const api = { moveProject, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
-    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, naverRoutes, navLink, NAV_APPS, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
+    saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, packPlan, unpackPlan, naverRoutes, navLink, NAV_APPS, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
     cleanRows, normalizeGrade, position, parseRows, filterItems,
     fromDesk, deskBookFromJson,
-    TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow, mergePlaces };
+    TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow, mergeImport };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Facility = api;
 })(this);
