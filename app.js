@@ -1,6 +1,6 @@
 (function () {
   const { COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
-    cleanRows, normalizeGrade, position, parseRows, fromDesk, deskBookFromJson, 
+    cleanRows, normalizeGrade, position, isDomestic, worldLink, parseRows, fromDesk, deskBookFromJson, 
     planRoute, planDays, packPlan, unpackPlan, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility, TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow,
     mergeImport } = Facility;
@@ -40,6 +40,8 @@
   };
   const satellite = vworld('sat');
   satellite.on('tileerror', () => {
+    const { lat, lng } = map.getCenter().wrap();
+    if (!isDomestic([lat, lng])) { say('위성지도는 국내만 나옵니다. 해외는 일반지도를 써 주세요.'); return; }
     say(isWeb ? '위성지도를 불러오지 못했습니다. [위성지도 설정]의 인증키를 확인해 주세요.'
       : '위성지도를 불러오지 못했습니다. 시설물지도 실행 창의 [위성지도 설정]을 확인해 주세요.');
   });
@@ -118,7 +120,7 @@
   let startAddress = '';
   try {
     const saved = JSON.parse(localStorage.getItem(START_KEY));
-    if (Array.isArray(saved)) start = position(...saved);
+    if (Array.isArray(saved)) start = position(...saved, true);
   } catch { /* 저장값이 깨졌으면 출발지 없음 */ }
 
   // 엑셀 값은 그대로 HTML에 넣지 않고 textContent로만 넣는다
@@ -224,7 +226,7 @@
 
     let from = null;
     let address = '';
-    if (Array.isArray(trip.start)) from = position(...trip.start);
+    if (Array.isArray(trip.start)) from = position(...trip.start, true);
     else if (trip.start && trip.start.address) {
       address = trip.start.address;
       try { from = geoCache.get(address) || await geocode(address); }
@@ -286,8 +288,10 @@
     activeDay = -1;
     onList = false;
     pickingStart = false;
+    // 여행에서 정한 해외 출발지는 시설물 조사에 쓰지 않는다
+    if (start && !travel() && !position(...start)) { start = null; startAddress = ''; }
     pendingTrip = sample ? null : (readJson(TRIP_KEY) || {})[next.id] || null;
-    parsed = parseRows(data.rows, data.history);
+    parsed = parseRows(data.rows, data.history, travel());
     $('add-facility').textContent = `+ ${noun()} 추가`;
     $('route').setAttribute('aria-label', travel() ? '여행 동선' : '조사 동선');
     $('route').querySelector('h2').textContent = travel() ? '여행 동선' : '조사 동선';
@@ -302,7 +306,7 @@
   // 편집한 뒤: 필터는 두고 다시 읽어 row의 시설물을 선택한다
   function refresh(row) {
     const chosen = new Set([...targets].map((i) => i.row));
-    parsed = parseRows(data.rows, data.history);
+    parsed = parseRows(data.rows, data.history, travel());
     geoError = '';
     placeByAddress();
     targets.clear();
@@ -872,7 +876,7 @@
         const pick = button(editing ? '위치 지정 끝내기' : '위치 지정', () => {
           if (editing) { stopEditing(); renderDetail(); return; }
           // 위치가 아직 없을 때만 바로 내 위치를 잡는다 (있는 좌표는 덮어쓰지 않는다)
-          const known = position(form.values['위도'], form.values['경도'])
+          const known = position(form.values['위도'], form.values['경도'], travel())
             || geoCache.get(cleanAddress(form.values['주소']));
           if (!known && cleanAddress(form.values['주소'])) { searchAddress(true); return; }
           startEditing();
@@ -883,7 +887,7 @@
         grid.append(pick);
         // 안내는 한 곳에만: 검색 결과 > 지정 중 안내 > 평소 안내
         grid.append(el('div', form.note || (editing ? '지도를 누르거나 파란 핀을 끌어 지정합니다. ◎는 내 위치입니다.'
-          : '좌표를 비워 두면 주소로 찾아 지도에 표시합니다.'), 'hint wide'));
+          : `좌표를 비워 두면 주소로 찾아 지도에 표시합니다.${travel() ? ' 해외는 지도에서 지정하거나 좌표를 적습니다.' : ''}`), 'hint wide'));
       }
       page.append(grid);
     });
@@ -1056,7 +1060,7 @@
     return new Promise((resolve, reject) => {
       if (!navigator.geolocation) { reject(new Error('이 기기는 현재 위치를 알려 주지 않습니다.')); return; }
       navigator.geolocation.getCurrentPosition(({ coords }) => {
-        const at = position(coords.latitude.toFixed(6), coords.longitude.toFixed(6));
+        const at = position(coords.latitude.toFixed(6), coords.longitude.toFixed(6), travel());
         if (at) resolve({ at, accuracy: Math.round(coords.accuracy) });
         else reject(new Error('국내 범위를 벗어난 위치입니다.'));
       }, (error) => reject(new Error(error.code === 1 ? '위치 사용을 허용해 주세요.'
@@ -1088,7 +1092,7 @@
   // 입력 화면에서 지도로 위치를 고를 때 쓰는 핀
   function startEditing(found) {
     pickingStart = false;
-    const now = found || position(form.values['위도'], form.values['경도'])
+    const now = found || position(form.values['위도'], form.values['경도'], travel())
       || geoCache.get(cleanAddress(form.values['주소']));
     const at = now ? L.latLng(now) : map.getCenter();
     editing = L.marker(at, { draggable: true, zIndexOffset: 1000 })
@@ -1103,7 +1107,9 @@
     updateHere();
   }
 
-  function setPosition({ lat, lng }) {
+  function setPosition(latlng) {
+    // 지도를 옆으로 한 바퀴 넘겨도 경도는 -180~180으로 넣는다
+    const { lat, lng } = L.latLng(latlng).wrap();
     for (const [name, value] of [['위도', lat], ['경도', lng]]) {
       form.values[name] = value.toFixed(6);
       $('detail').querySelector(`[name="${name}"]`).value = form.values[name];
@@ -1114,7 +1120,8 @@
   map.on('click', (event) => {
     if (editing) { editing.setLatLng(event.latlng); setPosition(event.latlng); return; }
     if (!pickingStart) return;
-    const next = position(event.latlng.lat.toFixed(6), event.latlng.lng.toFixed(6));
+    const at = event.latlng.wrap();
+    const next = position(at.lat.toFixed(6), at.lng.toFixed(6), travel());
     if (!next) { say('국내 범위를 벗어난 위치는 출발지로 정할 수 없습니다.'); return; }
     start = next;
     startAddress = '';
@@ -1212,6 +1219,14 @@
 
   function navButton(item) {
     const a = el('a', '길찾기', 'go');
+    if (!isDomestic(item.position)) {
+      a.href = worldLink(item.position, isApple);
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.setAttribute('aria-label', `${item['시설물명']} ${isApple ? '애플지도' : '구글지도'} 길찾기`);
+      a.addEventListener('click', (event) => event.stopPropagation());
+      return a;
+    }
     a.href = navLink(navApp, { name: item['시설물명'], position: item.position },
       location.origin + location.pathname, isAndroid);
     a.setAttribute('aria-label', `${item['시설물명']} ${NAV_APPS[navApp].label} 길찾기`);
@@ -1245,14 +1260,21 @@
       box.append(a);
       return a;
     };
+    const abroad = day.stops.some(({ item }) => !isDomestic(item.position));
     if (!isAndroid && !isApple) {
+      if (abroad) {
+        const [lat, lng] = day.stops[0].item.position;
+        link('구글지도에서 첫 방문지 보기', `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`, true);
+        return;
+      }
       const first = day.stops[0].item;
       link('네이버지도에서 첫 방문지 보기',
         `https://map.naver.com/p/search/${encodeURIComponent(first['주소'] || first['시설물명'])}`, true);
       return;
     }
     // 첫 지점(출발지·전날 마지막 장소)은 빼고 넘겨 현재 위치에서 길을 찾게 한다
-    if (navApp !== 'naver') return;
+    // 해외는 하루 경로를 한 번에 넘기지 않고 한 곳씩 길을 찾는다
+    if (navApp !== 'naver' || abroad) return;
     const routes = naverRoutes(points.slice(1), location.origin + location.pathname);
     routes.forEach((route, i) => {
       // 안드로이드의 intent 주소는 앱이 없으면 스스로 Play 스토어로 간다
@@ -1457,7 +1479,9 @@
     $('save-plan').disabled = !plan;
     $('replan').hidden = !plan;
     $('day-tabs').hidden = !plan;
-    $('nav-app').hidden = !plan || !phone;
+    // 네이버·티맵 선택은 국내 방문지가 있을 때만 보인다
+    $('nav-app').hidden = !plan || !phone
+      || !plan.some((day) => day.stops.some(({ item }) => isDomestic(item.position)));
     for (const b of $('nav-app').querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.app === navApp);
     $('route').classList.toggle('results', !!plan);
     updateHere();
@@ -1837,7 +1861,7 @@
     ], [], true);
     const guide = XLSX.utils.aoa_to_sheet([['열 이름', '적는 법'], ['장소명', '반드시 적습니다. 같은 이름은 새 내용으로 고칩니다'],
       ['종류', Object.keys(TYPE_COLORS).join(', ')], ['주소', '도로명이나 지번 주소 (가게 이름만으로는 위치를 못 찾습니다)'],
-      ['위도 · 경도', '알면 적고, 모르면 둘 다 비웁니다 (국내만)'], ['방문일', '2026-05-12'], ['별점', '1~5'],
+      ['위도 · 경도', '알면 적고, 모르면 둘 다 비웁니다. 해외는 주소로 못 찾으므로 꼭 적습니다'], ['방문일', '2026-05-12'], ['별점', '1~5'],
       ['예시 행', "'예시)'로 시작하는 행은 올릴 때 넣지 않습니다"]]);
     guide['!cols'] = [{ wch: 14 }, { wch: 60 }];
     XLSX.utils.book_append_sheet(book, guide, '작성안내');
@@ -2014,8 +2038,8 @@
         projects: mergeBackup(store.projects, header.projects, header.shared ? ' (받음)' : undefined) };
       localStorage.setItem(STORE_KEY, JSON.stringify(next));
       Object.assign(store, next);
-      if (Array.isArray(header.start) && position(...header.start)) {
-        start = position(...header.start);
+      if (Array.isArray(header.start) && position(...header.start, true)) {
+        start = position(...header.start, true);
         startAddress = '';
         localStorage.setItem(START_KEY, JSON.stringify(start));
       }

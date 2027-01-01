@@ -40,15 +40,25 @@
     return Number.isFinite(n) && n >= min && n <= max ? n : null;
   }
 
-  // 국내 범위를 벗어난 좌표(위도·경도 뒤바뀜 등)는 좌표 없음으로 처리
-  function position(lat, lng) {
-    const a = coordinate(lat, 33, 39);
-    const b = coordinate(lng, 124, 132);
+  // 국내 범위를 벗어난 좌표(위도·경도 뒤바뀜 등)는 좌표 없음으로 처리. world(여행)는 전 세계를 받는다
+  function position(lat, lng, world) {
+    const a = world ? coordinate(lat, -90, 90) : coordinate(lat, 33, 39);
+    const b = world ? coordinate(lng, -180, 180) : coordinate(lng, 124, 132);
     return a !== null && b !== null ? [a, b] : null;
   }
 
+  // 국내 지도 앱으로 길을 찾을 곳인지. 범위 안이라도 대마도·규슈는 해외다
+  function isDomestic([lat, lng]) {
+    return !!position(lat, lng) && !(lng > 129.1 && lat < 34.75) && !(lng > 129.6 && lat < 35.5);
+  }
+
+  // 해외 길찾기: 아이폰은 애플지도, 그 밖은 구글지도. 출발지를 빼면 현재 위치에서 출발한다
+  const worldLink = ([lat, lng], apple) => (apple
+    ? `https://maps.apple.com/directions?destination=${lat},${lng}`
+    : `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`);
+
   // item.row는 원본 행을 가리키므로 위치를 고치면 row도 함께 고친다
-  function parseRows(rows, history = []) {
+  function parseRows(rows, history = [], world = false) {
     const byName = new Map();
     for (const original of history) {
       const [record] = cleanRows([original]);
@@ -75,7 +85,7 @@
       if (seen.has(name)) duplicates.add(name);
       seen.add(name);
       item['등급'] = normalizeGrade(item['등급']);
-      item.position = position(item['위도'], item['경도']);
+      item.position = position(item['위도'], item['경도'], world);
       item.history = byName.get(name) || [];
       items.push(item);
     }
@@ -374,8 +384,9 @@
     if (!name) return { error: `${noun}명을 입력해 주세요.` };
     const oldName = row ? text(row['시설물명']) : '';
     if (name !== oldName && nameUsed(project, name, row)) return { error: project.kind === 'travel' ? '같은 이름의 장소가 있습니다.' : `같은 이름의 ${noun}이 있습니다.` };
-    if ((next['위도'] || next['경도']) && !position(next['위도'], next['경도'])) {
-      return { error: '좌표를 확인해 주세요. 위도 33~39, 경도 124~132이며 둘 다 적거나 둘 다 비웁니다.' };
+    const world = project.kind === 'travel';
+    if ((next['위도'] || next['경도']) && !position(next['위도'], next['경도'], world)) {
+      return { error: `좌표를 확인해 주세요. ${world ? '위도 -90~90, 경도 -180~180' : '위도 33~39, 경도 124~132'}이며 둘 다 적거나 둘 다 비웁니다.` };
     }
     if ('등급' in next) next['등급'] = normalizeGrade(next['등급']);
 
@@ -624,7 +635,7 @@
 
   const api = { moveProject, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, ROAD_LIMIT, roadCost, toRoad, DEFAULT_PROJECT, newProject, loadStore, photoKey, inProject,
     saveFacility, deleteFacility, saveHistory, deleteHistory, saveAll, distance, planRoute, planDays, packPlan, unpackPlan, naverRoutes, navLink, NAV_APPS, COLUMNS, HISTORY_COLUMNS, HISTORY_SHEET, GRADE_COLORS, NO_GRADE_COLOR,
-    cleanRows, normalizeGrade, position, parseRows, filterItems,
+    cleanRows, normalizeGrade, position, isDomestic, worldLink, parseRows, filterItems,
     fromDesk, deskBookFromJson,
     TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow, mergeImport };
   if (typeof module !== 'undefined') module.exports = api;
