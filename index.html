@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-<meta name="app-version" content="2027-01-01 15:22">
+<meta name="app-version" content="2027-01-01 20:30">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>시설물 지도</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=3f00ca2994">
+<link rel="stylesheet" href="style.css?v=8b877a69c2">
 </head>
 <body>
 <header>
@@ -55,8 +55,12 @@
 </header>
 <main>
   <aside>
-    <button id="add-facility">+ 시설물 추가</button>
-    <label id="select-all-row" hidden><input type="checkbox" id="select-all"> 전체 선택</label>
+    <div id="list-tools">
+      <label id="select-all-row" hidden><input type="checkbox" id="select-all"> 전체 선택</label>
+      <button id="add-facility">+ 시설물 추가</button>
+      <button id="search-toggle" aria-label="시설물 검색" aria-expanded="false"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg></button>
+    </div>
+    <input type="search" id="search" placeholder="이름·주소·관리주체 검색" aria-label="시설물 검색어" enterkeyhint="search" hidden>
     <ul id="list"></ul>
   </aside>
   <div id="map"></div>
@@ -95,6 +99,7 @@
   <form method="dialog">
     <h2 id="name-title"></h2>
     <p><input type="text" id="name-input" maxlength="50" aria-label="프로젝트 이름"></p>
+    <p id="name-error" role="alert" hidden></p>
     <p id="name-kind-row" hidden><label>종류 <select id="name-kind"><option value="">시설물 조사</option><option value="travel">여행</option></select></label></p>
     <div class="row">
       <button value="ok">확인</button>
@@ -130,6 +135,18 @@
   <p id="team-status" role="status"></p>
   <button id="team-close">닫기</button>
 </dialog>
+<dialog id="import-dialog">
+  <form method="dialog">
+    <h2>파일을 어떻게 올릴까요?</h2>
+    <p id="import-info"></p>
+    <p class="hint" id="import-warning"></p>
+    <div class="row">
+      <button value="add" class="primary">추가·고치기</button>
+      <button value="replace">목록 바꾸기</button>
+      <button value="cancel">취소</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="share-box">
   <h2>공유 보내기</h2>
   <p id="share-info"></p>
@@ -152,11 +169,11 @@
 </dialog>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-<script src="config.js?v=3f00ca2994"></script>
-<script src="logic.js?v=3f00ca2994"></script>
-<script src="photos.js?v=3f00ca2994"></script>
-<script src="sync.js?v=3f00ca2994"></script>
-<script src="sample.js?v=3f00ca2994"></script>
-<script src="app.js?v=3f00ca2994"></script>
+<script src="config.js?v=8b877a69c2"></script>
+<script src="logic.js?v=8b877a69c2"></script>
+<script src="photos.js?v=8b877a69c2"></script>
+<script src="sync.js?v=8b877a69c2"></script>
+<script src="sample.js?v=8b877a69c2"></script>
+<script src="app.js?v=8b877a69c2"></script>
 </body>
 </html>

@@ -235,15 +235,40 @@
       route.push(next);
       here = next.position;
     }
-    const length = (list) => pathLength(
-      [start, ...list.map((i) => i.position), ...(end ? [end] : [])], cost);
+    // 구간을 뒤집었을 때의 차이만 계산한다 (전체 길이를 매번 더하면 200곳에서 화면이 멈춘다).
+    // 가는 길과 오는 길의 값이 다를 수 있어, 앞뒤 방향의 누적값을 따로 둔다
+    const count = route.length;
+    const ahead = new Array(count);
+    const back = new Array(count);
+    let slack = 0;
+    const total = () => {
+      ahead[0] = 0;
+      back[0] = 0;
+      for (let k = 1; k < count; k++) {
+        ahead[k] = ahead[k - 1] + cost(route[k - 1].position, route[k].position);
+        back[k] = back[k - 1] + cost(route[k].position, route[k - 1].position);
+      }
+      // 길이 없는 곳의 아주 큰 값이 섞여도 반올림 오차로 끝없이 돌지 않게 한다
+      slack = count ? 1e-7 + (ahead[count - 1] + back[count - 1]) * 1e-12 : 0;
+    };
+    total();
     let improved = true;
     while (improved) {
       improved = false;
-      for (let i = 0; i < route.length - 1; i++) {
-        for (let j = i + 1; j < route.length; j++) {
-          const trial = [...route.slice(0, i), ...route.slice(i, j + 1).reverse(), ...route.slice(j + 1)];
-          if (length(trial) < length(route) - 1e-9) { route = trial; improved = true; }
+      for (let i = 0; i < count - 1; i++) {
+        const before = i ? route[i - 1].position : start;
+        for (let j = i + 1; j < count; j++) {
+          const first = route[i].position;
+          const last = route[j].position;
+          const after = j < count - 1 ? route[j + 1].position : end;
+          const gain = cost(before, first) - cost(before, last)
+            + (after ? cost(last, after) - cost(first, after) : 0)
+            + (ahead[j] - ahead[i]) - (back[j] - back[i]);
+          if (gain > slack) {
+            route = [...route.slice(0, i), ...route.slice(i, j + 1).reverse(), ...route.slice(j + 1)];
+            total();
+            improved = true;
+          }
         }
       }
     }
@@ -559,7 +584,7 @@
 
   // 파일을 다시 올릴 때 합치기. project.edits = { 이름: { cols: 앱에서 고친 열, added, history } }
   // 같은 이름은 파일의 채워진 값으로 고치고 빈 칸은 앱의 값을 둔다. keep이면 앱에서 고치거나 더한 것은 남긴다.
-  // partial(여행): 파일에 없는 곳도 모두 남긴다. 아니면 목록은 파일을 따른다.
+  // partial(추가·고치기): 파일에 없는 곳도 모두 남긴다. 아니면 목록은 파일을 따른다.
   // conflicts는 앱에서 손댄 것이 파일과 다른 곳의 수. 원래 자료는 바꾸지 않는다
   function mergeImport(project, file, { keep = false, partial = false } = {}) {
     const { rows, history = [], edits = {} } = project;
@@ -595,10 +620,8 @@
       if (keep && mine) marks[name] = mine; else delete marks[name];
       if (partial) result[at] = next; else result.push(next);
     }
-    if (partial) return { rows: result, history, edits: marks, added, updated, conflicts: touched.size };
-
-    // 앱에서 더한 곳이 파일에 없는 경우
-    for (const row of rows) {
+    // 앱에서 더한 곳이 파일에 없는 경우 (partial은 이미 남아 있다)
+    for (const row of partial ? [] : rows) {
       const name = nameOf(row);
       if (names.has(name) || !(edits[name] && edits[name].added)) continue;
       touched.add(name);
@@ -607,7 +630,8 @@
       names.add(name);
       marks[name] = edits[name];
     }
-    const records = [];
+    // partial: 파일에 없는 곳의 이력은 그대로 둔다
+    const records = partial ? history.filter((r) => !names.has(nameOf(r))) : [];
     for (const name of names) {
       const mine = of(history, name);
       const theirs = of(file.history, name);

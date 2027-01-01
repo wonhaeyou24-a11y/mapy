@@ -3,7 +3,7 @@
     cleanRows, normalizeGrade, position, isDomestic, worldLink, parseRows, fromDesk, deskBookFromJson, 
     planRoute, planDays, packPlan, unpackPlan, naverRoutes, navLink, NAV_APPS, cleanAddress, readGeocode, backupHeader, readBackupHeader, mergeBackup, moveProject, ROAD_LIMIT, roadCost, toRoad, newProject, loadStore, photoKey, inProject,
     saveAll, deleteFacility, TRAVEL_COLUMNS, TYPE_COLORS, columnsFor, fromTravel, travelSheetRow,
-    mergeImport } = Facility;
+    mergeImport, filterItems } = Facility;
   const STORE_KEY = 'facility-map-projects';
   const LEGACY_KEY = 'facility-map-rows';
   const $ = (id) => document.getElementById(id);
@@ -288,6 +288,10 @@
     activeDay = -1;
     onList = false;
     pickingStart = false;
+    $('search').hidden = true;
+    $('search').value = '';
+    $('search-toggle').setAttribute('aria-expanded', false);
+    document.querySelector('main').classList.remove('searching');
     // 여행에서 정한 해외 출발지는 시설물 조사에 쓰지 않는다
     if (start && !travel() && !position(...start)) { start = null; startAddress = ''; }
     pendingTrip = sample ? null : (readJson(TRIP_KEY) || {})[next.id] || null;
@@ -329,6 +333,7 @@
   // 입력하던 내용이 있으면 버려도 되는지 묻는다
   function leaveForm() {
     if (form && form.changed && !confirm('저장하지 않은 입력이 있습니다. 버릴까요?')) return false;
+    if (form) clearDraft();
     form = null;
     stopEditing();
     return true;
@@ -365,7 +370,8 @@
         body = await jsonp('https://api.vworld.kr/req/address?service=address&request=getcoord&format=json'
           + `&crs=epsg:4326&key=${encodeURIComponent(webKey())}&${query}`);
       } else {
-        const response = await fetch(`vworld/geo?${query}`, { signal: AbortSignal.timeout(15000) });
+        const response = await fetch(`vworld/geo?${query}`, { signal: AbortSignal.timeout(15000) })
+          .catch(() => { throw new Error('주소 검색에 연결하지 못했습니다. 시설물지도 프로그램이 켜져 있는지, 인터넷이 되는지 확인해 주세요.'); });
         if (response.status === 503) throw new Error(noKey);
         if (!response.ok) throw new Error('브이월드에 연결하지 못했습니다.');
         body = await response.json();
@@ -402,8 +408,44 @@
     restoreTrip();
   }
 
+  // ---- 시설물 검색: 돋보기를 눌렀을 때만 ----
+  const searching = () => !$('search').hidden;
+  const listItems = () => (searching() && $('search').value.trim()
+    ? filterItems(parsed.items, { query: $('search').value }) : parsed.items);
+  function setSearch(open) {
+    if (searching() === open) return;
+    $('search').hidden = !open;
+    $('search').value = '';
+    $('search-toggle').setAttribute('aria-expanded', open);
+    // 휴대폰은 자판이 올라와도 결과가 보이게 지도를 잠시 접는다
+    document.querySelector('main').classList.toggle('searching', open);
+    render(false);
+    map.invalidateSize();
+    if (open) $('search').focus();
+  }
+  $('search-toggle').addEventListener('click', () => {
+    if (!searching()) {
+      if (!leaveForm()) return;
+      if (selected) { selected = null; renderDetail(); }
+    }
+    setSearch(!searching());
+  });
+  $('search').addEventListener('input', () => render(false));
+  $('search').addEventListener('keydown', (event) => { if (event.key === 'Enter') event.target.blur(); });
+
+  // 동선 화면에서는 줄을 눌러 체크한다 (일정이 있으면 동선을 둔 채 정보를 본다)
+  function tapRow(item) {
+    if (!routeOpen) { setSearch(false); select(item, true); return; }
+    if (plan) { peek(item); return; }
+    if (!item.position) { toast('위치가 없어 동선에 넣을 수 없습니다.'); return; }
+    if (!mayDrop()) return;
+    if (targets.has(item)) targets.delete(item); else targets.add(item);
+    render(false);
+    dropPlan();
+  }
+
   // 동선용 전체 선택: 목록에 보이고 위치가 있는 곳
-  const selectable = () => parsed.items.filter((i) => i.position);
+  const selectable = () => listItems().filter((i) => i.position);
 
   function updateSelectAll() {
     const list = selectable();
@@ -415,6 +457,7 @@
   }
 
   $('select-all').addEventListener('change', (event) => {
+    if (!mayDrop()) { updateSelectAll(); return; }
     for (const item of selectable()) {
       if (event.target.checked) targets.add(item); else targets.delete(item);
     }
@@ -433,19 +476,20 @@
   function render(fit) {
     placeByAddress();
     updateSelectAll();
-    const visible = parsed.items;
-    layer.clearLayers();
-    markers.clear();
     loadPhotoIndex();
     $('list').replaceChildren();
 
+    // 목록은 검색어에 맞는 곳만, 지도는 모두
+    const listed = new Set(listItems());
     const points = [];
-    for (const item of visible) {
+    const used = new Set();
+    for (const item of parsed.items) {
       const li = el('li');
       li.classList.toggle('selected', item === selected);
       const info = el('div');
       info.append(el('div', item['시설물명']));
-      info.append(el('small', item.position ? item['주소'] : '위치 없음 · ' + item['주소']));
+      info.append(el('small', item.position ? item['주소']
+        : `${badPosition(item) ? '좌표 확인 필요' : '위치 없음'} · ${item['주소']}`));
       if (routeOpen) {
         const check = el('input');
         check.type = 'checkbox';
@@ -454,6 +498,7 @@
         check.setAttribute('aria-label', `${item['시설물명']} 방문 대상`);
         check.addEventListener('click', (event) => event.stopPropagation());
         check.addEventListener('change', () => {
+          if (!mayDrop()) { check.checked = !check.checked; return; }
           if (check.checked) targets.add(item); else targets.delete(item);
           updateSelectAll();
           dropPlan();
@@ -461,43 +506,118 @@
         li.append(check);
       }
       li.append(itemBadge(item), info);
-      li.addEventListener('click', () => select(item, true));
-      $('list').append(li);
+      li.addEventListener('click', () => tapRow(item));
+      if (listed.has(item)) $('list').append(li);
 
       if (!item.position) continue;
-      const on = item === selected;
-      const size = on ? 30 : 22;
-      const dot = el('div', undefined, on ? 'dot on' : 'dot');
-      dot.style.setProperty('--c', colorOf(item));
-      const marker = L.marker(item.position, {
-        icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
-        // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
-        bubblingMouseEvents: true, zIndexOffset: on ? 400 : 0,
-      }).on('click', () => select(item, false)).addTo(layer);
-      nameTag(marker, item);
-      markers.set(item, marker);
       points.push(item.position);
+      used.add(item.row);
+      const on = item === selected;
+      const sig = [item['시설물명'], item.position.join(), colorOf(item), on].join('|');
+      let marker = markers.get(item.row);
+      if (marker && marker.sig !== sig) { layer.removeLayer(marker); marker = null; }
+      if (!marker) {
+        const size = on ? 30 : 22;
+        const dot = el('div', undefined, on ? 'dot on' : 'dot');
+        dot.style.setProperty('--c', colorOf(item));
+        const made = L.marker(item.position, {
+          icon: L.divIcon({ className: '', html: dot, iconSize: [size, size], tooltipAnchor: [size / 2, 0] }),
+          // 점 위를 눌러도 지도 클릭(출발지 지정 등)이 되게 한다
+          bubblingMouseEvents: true, zIndexOffset: on ? 400 : 0,
+        }).on('click', () => select(made.item, false)).addTo(layer);
+        made.sig = sig;
+        markers.set(item.row, made);
+        marker = made;
+      }
+      marker.item = item;
+      marker.chosen = on;
+    }
+    for (const [row, marker] of markers) {
+      if (!used.has(row)) { layer.removeLayer(marker); markers.delete(row); }
     }
     if (fit && points.length) map.fitBounds(points, { padding: [40, 40], maxZoom: 14 });
+    updateTags();
 
+    // 휴대폰에서는 한 줄만 보이므로 확인할 것을 앞에 둔다
     const total = parsed.items.length;
-    let message = `전체 ${total}곳 중 ${visible.length}곳, 지도 표시 ${points.length}곳`;
-    const missing = visible.length - points.length;
-    const byAddress = visible.filter((i) => i.byAddress).length;
-    if (byAddress) message += ` (주소로 찾은 ${byAddress}곳)`;
-    if (missing) message += `, 위치 없음 ${missing}곳`;
-    if (locating) message += ' · 주소로 위치를 찾는 중…';
-    else if (geoError && missing) message += ` · 주소 검색 실패: ${geoError}`;
-    if (parsed.skipped) message += `, 시설물명이 없어 제외한 행 ${parsed.skipped}개`;
-    if (parsed.duplicates.length) message += `, 이름이 겹치는 시설 ${parsed.duplicates.length}건(이력이 섞일 수 있음)`;
-    if (isSample) message += ' · 가상 자료(저장 안 됨)';
-    else if (data.dirty) message += ' · 엑셀로 내보내지 않은 수정이 있음';
-    say(total || parsed.skipped ? message : '자료를 올려 주세요.');
+    const missing = total - points.length;
+    const byAddress = parsed.items.filter((i) => i.byAddress).length;
+    const bad = parsed.items.filter(badPosition).length;
+    const notes = [];
+    if (locating) notes.push('주소로 위치를 찾는 중…');
+    else if (geoError && missing) notes.push(`주소 검색 실패(눌러서 다시 시도): ${geoError}`);
+    if (missing) notes.push(`위치 없음 ${missing}곳`);
+    if (bad) notes.push(`좌표가 범위를 벗어난 ${bad}곳`);
+    if (parsed.skipped) notes.push(`시설물명이 없어 제외한 행 ${parsed.skipped}개`);
+    if (parsed.duplicates.length) notes.push(`이름이 겹치는 시설 ${parsed.duplicates.length}건(이력이 섞일 수 있음)`);
+    notes.push(`전체 ${total}곳, 지도 표시 ${points.length}곳${byAddress ? ` (주소로 찾은 ${byAddress}곳)` : ''}`);
+    if (isSample) notes.push('가상 자료(저장 안 됨)');
+    else if (data.dirty) notes.push('엑셀로 내보내지 않은 수정이 있음');
+    say(total || parsed.skipped ? notes.join(' · ') : '자료를 올려 주세요.');
+  }
+
+  // 좌표를 적었는데 범위를 벗어난 곳 (위도·경도가 뒤바뀐 경우가 많다)
+  const badPosition = (item) => !!(item['위도'] || item['경도']) && !position(item['위도'], item['경도'], travel());
+
+  // 상단 안내는 누르면 전부 펼친다. 주소 검색이 실패했으면 다시 찾는다
+  $('status').addEventListener('click', () => {
+    $('status').classList.toggle('open');
+    map.invalidateSize();
+    retryAddress();
+  });
+  function retryAddress() {
+    if (!geoError || locating) return;
+    geoError = '';
+    render(false);
+  }
+  window.addEventListener('online', retryAddress);
+
+  // ---- 이름표: 화면 안에 너무 많으면 고른 곳만 (이름표를 전부 그리면 누를 때마다 멈춘다) ----
+  const TAG_LIMIT = 60;
+  function updateTags() {
+    if (!map.hasLayer(layer) || !markers.size) return;
+    const bounds = map.getBounds().pad(0.1);
+    const inside = [...markers.values()].filter((m) => bounds.contains(m.getLatLng()));
+    const tagged = new Set(inside.length > TAG_LIMIT ? inside.filter((m) => m.chosen) : inside);
+    for (const marker of markers.values()) {
+      if (!tagged.has(marker)) { if (marker.getTooltip()) marker.unbindTooltip(); continue; }
+      if (!marker.getTooltip()) { nameTag(marker, marker.item); continue; }
+      // 사진이 바뀐 곳만 이름표를 다시 만든다
+      photoIndex.then((index) => {
+        if (!marker.getTooltip() || marker.photoSig === photoSig(index.get(photoName(marker.item)))) return;
+        marker.unbindTooltip();
+        nameTag(marker, marker.item);
+      });
+    }
+  }
+  map.on('moveend', updateTags);
+  const photoSig = (photos) => (photos ? `${photos[photos.length - 1].id}:${photos.length}` : '');
+
+  // 작은 사진: 원본(1600px)을 지도와 목록에 그대로 올리면 메모리를 많이 쓴다
+  const thumbs = new Map();
+  let thumbQueue = Promise.resolve();
+  function thumbUrl(photo) {
+    if (!thumbs.has(photo.id)) {
+      // 한 장씩 만들어 큰 사진을 한꺼번에 펼치지 않는다
+      const made = thumbQueue.then(async () => {
+        const bitmap = await createImageBitmap(photo.blob);
+        const scale = Math.min(1, 240 / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+        return URL.createObjectURL(blob);
+      }).catch((error) => { console.error(error); return URL.createObjectURL(photo.blob); });
+      thumbQueue = made;
+      thumbs.set(photo.id, made);
+    }
+    return thumbs.get(photo.id);
   }
 
   // ---- 지도 이름표의 현장사진 ----
   const photoName = (item) => (isSample ? item['시설물명'] : photoKey(data.id, item['시설물명']));
-  const thumbUrls = new Map();
   let photoIndex = Promise.resolve(new Map());
 
   // 시설물별 사진 목록(오래된 것부터). 지도를 다시 그릴 때마다 새로 읽는다
@@ -521,12 +641,13 @@
     const key = photoName(item);
     photoIndex.then((index) => {
       const photos = index.get(key);
-      if (!photos) return;
+      marker.photoSig = photoSig(photos);
+      // 이름표를 지웠다 다시 만든 경우 예전 것에는 붙이지 않는다
+      if (!photos || !tag.isConnected && marker.getTooltip()?.getContent() !== tag) return;
       const latest = photos[photos.length - 1];
-      if (!thumbUrls.has(latest.id)) thumbUrls.set(latest.id, URL.createObjectURL(latest.blob));
       const thumb = el('span', undefined, 'thumb');
       const img = el('img');
-      img.src = thumbUrls.get(latest.id);
+      thumbUrl(latest).then((url) => { img.src = url; });
       img.alt = `${item['시설물명']} 사진 크게 보기`;
       img.addEventListener('load', () => { if (marker.getTooltip()) marker.getTooltip().update(); });
       thumb.append(img);
@@ -619,6 +740,75 @@
     }
   }
 
+  // ---- 입력 임시 저장: 새로고침하거나 앱이 닫혀도 입력하던 내용을 이어 간다 ----
+  const DRAFT_KEY = 'facility-map-draft';
+  function saveDraft() {
+    if (!form || !form.changed || isSample) return;
+    const row = form.row ? String(form.row['시설물명'] || '') : null;
+    const entries = form.entries.map(({ record, values, changed, removed }) =>
+      ({ at: record ? data.history.indexOf(record) : -1, values, changed, removed }));
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ project: data.id, row, values: form.values, entries }));
+    } catch (error) { console.error(error); }
+  }
+  function clearDraft() {
+    if (!isSample) localStorage.removeItem(DRAFT_KEY);
+  }
+  function restoreDraft() {
+    const draft = readJson(DRAFT_KEY);
+    if (!draft || draft.project !== data.id) return;
+    const item = draft.row === null ? null : parsed.items.find((i) => i['시설물명'] === draft.row);
+    if (item === undefined
+      || !confirm(`저장하지 않은 입력('${draft.values['시설물명'] || `새 ${noun()}`}')이 있습니다. 이어서 입력할까요?`)) {
+      clearDraft();
+      return;
+    }
+    routeOpen = false;
+    selected = item;
+    render(false);
+    renderRoute();
+    openForm(item);
+    form.values = draft.values;
+    form.entries = draft.entries.map(({ at, values, changed, removed }) =>
+      ({ record: at >= 0 ? data.history[at] || null : null, values, changed, removed }));
+    form.changed = true;
+    saveDraft();
+    renderDetail();
+  }
+  window.addEventListener('beforeunload', (event) => {
+    if (form && form.changed) { event.preventDefault(); event.returnValue = ''; }
+  });
+
+  // ---- 뒤로가기: 앱을 나가지 않고 맨 위에 열린 것부터 닫는다 ----
+  let guarded = false;
+  const opened = () => !!(document.querySelector('dialog[open]') || form || selected || routeOpen || pickingStart
+    || searching()
+    || menus.some((m) => m.open));
+  function guard() {
+    if (guarded || !opened()) return;
+    history.pushState({ layer: true }, '');
+    guarded = true;
+  }
+  function closeTop() {
+    const dialog = [...document.querySelectorAll('dialog[open]')].pop();
+    if (dialog) dialog.close();
+    else if (menus.some((m) => m.open)) closeMenus();
+    else if (form) { if (leaveForm()) renderDetail(); }
+    else if (pickingStart) { pickingStart = false; renderRoute(); }
+    else if (selected) closeDetail();
+    else if (searching()) setSearch(false);
+    else if (routeOpen) $('route-toggle').click();
+  }
+  window.addEventListener('popstate', () => {
+    if (!guarded) return;
+    guarded = false;
+    // 닫을 것이 없으면(화면의 닫기로 이미 닫음) 그대로 뒤로 간다
+    if (!opened()) { history.back(); return; }
+    closeTop();
+    guard();
+  });
+  document.addEventListener('click', () => setTimeout(guard, 0), true);
+
   // item이 없으면 새 시설물. 시설물과 이력을 한 화면에서 고친다
   function openForm(item) {
     if (!leaveForm()) return;
@@ -638,6 +828,7 @@
   }
 
   function cancelForm() {
+    clearDraft();
     form = null;
     stopEditing();
     renderDetail();
@@ -695,6 +886,7 @@
       values[name] = input.value;
       form.changed = true;
       if (onChange) onChange();
+      saveDraft();
     });
     label.append(input);
     return label;
@@ -707,6 +899,7 @@
     if (entry.removed) {
       box.append(el('p', '저장하면 삭제됩니다.'), button('삭제 취소', () => {
         entry.removed = false;
+        saveDraft();
         renderDetail();
       }));
       return box;
@@ -721,6 +914,7 @@
     const del = button('이 이력 삭제', () => {
       entry.removed = true;
       form.changed = true;
+      saveDraft();
       renderDetail();
     });
     del.className = 'danger';
@@ -823,6 +1017,10 @@
     else if (item.position) where = item.position.map((n) => n.toFixed(6)).join(', ');
     else if (geoCache.get(cleanAddress(item['주소'])) === null) {
       where = '주소로 위치를 찾지 못했습니다. 주소를 확인하거나 지도에서 지정해 주세요.';
+    }
+    if (badPosition(item)) {
+      where = `적힌 좌표(${item['위도'] || '빈 칸'}, ${item['경도'] || '빈 칸'})가 범위를 벗어났습니다. `
+        + `위도와 경도가 뒤바뀌지 않았는지 확인해 주세요.${item.byAddress ? ' 지금은 주소로 찾은 위치입니다.' : ''}`;
     }
     const place = el('div', undefined, 'place');
     const text = el('div');
@@ -927,6 +1125,7 @@
       renderDetail();
       return;
     }
+    clearDraft();
     form = null;
     stopEditing();
     // 이름이 바뀌면 사진도 새 이름으로 옮긴다
@@ -944,6 +1143,7 @@
     if (!confirm(`'${item['시설물명']}' ${travel() ? '장소를 사진' : '시설물을 점검 이력·현장사진'}과 함께 삭제할까요? 되돌릴 수 없습니다.`)) return;
     const temporary = isSample;
     const projectId = data.id;
+    clearDraft();
     form = null;
     stopEditing();
     const { removedName } = deleteFacility(data, item.row);
@@ -1003,7 +1203,7 @@
         const at = photos.indexOf(photo);
         link.addEventListener('click', (event) => { event.preventDefault(); openViewer(photos, at, name); });
         const img = el('img');
-        img.src = url;
+        thumbUrl(photo).then((small) => { img.src = small; });
         img.alt = `${name} 현장사진 ${photo.addedAt.slice(0, 10)}`;
         link.append(img);
         const wrap = el('div', undefined, 'photo');
@@ -1115,6 +1315,7 @@
       $('detail').querySelector(`[name="${name}"]`).value = form.values[name];
     }
     form.changed = true;
+    saveDraft();
   }
 
   map.on('click', (event) => {
@@ -1133,6 +1334,10 @@
   // 대상·출발지·조건이 바뀌면 이전 추천은 버린다
   let planToken = 0;
 
+  // 짜 둔 동선(직접 바꾼 일차 포함)이 지워지기 전에 묻는다
+  const mayDrop = () => (!plan && !(pendingTrip && pendingTrip.plan))
+    || confirm('짜 둔 동선이 지워집니다. 직접 바꾼 일차도 함께 지워집니다. 계속할까요?');
+
   function dropPlan() {
     planToken++;
     pendingTrip = null;
@@ -1148,7 +1353,8 @@
   function roadGet(url) {
     if (roadCache.has(url)) return Promise.resolve(roadCache.get(url));
     const result = roadQueue.then(async () => {
-      const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
+        .catch(() => { throw new Error('길찾기 서버에 연결하지 못했습니다.'); });
       if (!response.ok) throw new Error(`길찾기 서버 ${response.status}`);
       const body = await response.json();
       if (body.code === 'Ok') roadCache.set(url, body);
@@ -1303,17 +1509,19 @@
     map.attributionControl.removeAttribution(ROUTE_CREDIT);
     if (routeOpen && plan && plan.some((day) => day.line)) map.attributionControl.addAttribution(ROUTE_CREDIT);
     // 일정이 나오면 다른 시설물 점은 숨긴다
-    if (routeOpen && plan) map.removeLayer(layer); else layer.addTo(map);
+    if (routeOpen && plan) map.removeLayer(layer); else { layer.addTo(map); updateTags(); }
     if (!routeOpen) return;
     if (start) L.marker(start, { icon: pin('출발', '#111'), interactive: false, zIndexOffset: 600 }).addTo(routeLayer);
     const bounds = start ? [start] : [];
+    const shownStops = (plan || []).reduce((sum, day, d) => sum + (activeDay < 0 || d === activeDay
+      ? day.stops.length : 0), 0);
     (plan || []).forEach((day, d) => {
       if (activeDay >= 0 && d !== activeDay) return;
       const color = DAY_COLORS[d % DAY_COLORS.length];
       day.stops.forEach(({ item }, i) => {
         const stop = L.marker(item.position, { icon: pin(`${d + 1}-${i + 1}`, color), zIndexOffset: 500 })
           .on('click', () => copyAddress(item)).addTo(routeLayer);
-        nameTag(stop, item, { offset: [16, -18] });
+        if (shownStops <= TAG_LIMIT) nameTag(stop, item, { offset: [16, -18] });
         bounds.push(item.position);
       });
       // 도로 경로는 실선, 직선거리는 점선
@@ -1554,11 +1762,12 @@
     if (plan) scrollToCard(cardIndex(), 'auto');
   }
 
-  $('replan').addEventListener('click', dropPlan);
+  $('replan').addEventListener('click', () => { if (mayDrop()) dropPlan(); });
 
   $('route-toggle').addEventListener('click', () => {
     if (!leaveForm()) return;
     stopEditing();
+    setSearch(false);
     routeOpen = !routeOpen;
     pickingStart = false;
     if (routeOpen) selected = null;
@@ -1612,6 +1821,14 @@
     }
   });
   $('per-day').addEventListener('input', dropPlan);
+  // 0이나 빈 칸, 20보다 큰 수는 입력을 마치면 바로잡아 보여 준다
+  $('per-day').addEventListener('change', () => {
+    const typed = Number($('per-day').value);
+    const fixed = Math.min(20, Math.max(1, Math.floor(typed) || 1));
+    if ($('per-day').value === String(fixed)) return;
+    $('per-day').value = fixed;
+    toast(`하루 방문 수는 1~20곳입니다. ${fixed}곳으로 바꿨습니다.`);
+  });
   $('return-home').addEventListener('change', dropPlan);
   $('make-plan').addEventListener('click', async () => {
     if (!targets.size) { say('방문할 곳을 먼저 체크해 주세요.'); return; }
@@ -1722,6 +1939,11 @@
     const chosen = [...event.target.files];
     event.target.value = '';
     if (!chosen.length || !leaveForm()) return;
+    // 가상 자료 화면에서 올리면 실제 프로젝트가 모르는 사이에 바뀌므로 먼저 알린다
+    if (isSample) {
+      if (!confirm(`가상 자료를 닫고 '${current().name}' 프로젝트에 올릴까요?`)) return;
+      openProject(store.currentId);
+    }
     try {
       const next = { rows: [], history: [], dirty: false };
       const unread = [];
@@ -1753,20 +1975,26 @@
             + `[프로젝트] → [새 프로젝트]에서 ${isTravel ? '여행' : '시설물 조사'} 프로젝트를 만들어 올려 주세요.`);
           return;
         }
-        // 여행 장소는 조사하는 대로 더해 넣는다. 시설물 목록은 파일을 따른다
-        let merged = mergeImport(project, next, { partial: isTravel });
-        if (!confirm(isTravel
-          ? `'${project.name}'에 새 장소 ${merged.added}곳을 더하고, 같은 이름 ${merged.updated}곳은 파일 내용으로 고칠까요?`
-          : `'${project.name}' 프로젝트의 시설물 ${project.rows.length}곳을 파일의 ${next.rows.length}곳으로 바꿀까요?\n`
-            + `파일의 빈 칸은 지금 값을 둡니다.${unsaved(project)}`)) return;
+        // 여행 장소는 조사하는 대로 더해 넣는다. 시설물은 더할지, 목록을 파일로 바꿀지 고른다
+        let partial = isTravel;
+        if (isTravel) {
+          const preview = mergeImport(project, next, { partial });
+          if (!confirm(`'${project.name}'에 새 장소 ${preview.added}곳을 더하고, `
+            + `같은 이름 ${preview.updated}곳은 파일 내용으로 고칠까요?`)) return;
+        } else {
+          const choice = await askImport(project, next.rows);
+          if (!choice) return;
+          partial = choice === 'add';
+        }
+        let merged = mergeImport(project, next, { partial });
         // 취소(Esc)가 안전한 쪽이 되게 묻는다
         if (merged.conflicts && !confirm(`앱에서 고치거나 더한 ${merged.conflicts}곳이 파일과 다릅니다. 파일 내용으로 덮어쓸까요?\n\n`
           + `확인: 파일 내용으로 덮어씁니다\n취소: 앱에서 고친 값을 남깁니다`)) {
-          merged = mergeImport(project, next, { partial: isTravel, keep: true });
+          merged = mergeImport(project, next, { partial, keep: true });
           next.dirty = true;
         }
         Object.assign(next, { rows: merged.rows, history: merged.history, edits: merged.edits,
-          dirty: next.dirty || isTravel });
+          dirty: next.dirty || isTravel || (partial && project.dirty) });
       }
       Object.assign(project, next);
       show(project, false);
@@ -1777,6 +2005,25 @@
     }
   });
 
+  // 시설물 파일을 다시 올릴 때: 'add'(파일에 없는 곳도 남김), 'replace'(목록을 파일로), ''(취소)
+  function askImport(project, rows) {
+    const dialog = $('import-dialog');
+    const names = (list) => new Set(list.map((r) => String(r['시설물명'] || '').trim()).filter(Boolean));
+    const now = names(project.rows);
+    const file = names(rows);
+    const same = [...file].filter((name) => now.has(name)).length;
+    const gone = now.size - same;
+    $('import-info').textContent = `'${project.name}' ${now.size}곳 · 파일 ${file.size}곳\n`
+      + `새 시설물 ${file.size - same}곳, 같은 이름 ${same}곳`;
+    $('import-warning').textContent = `추가·고치기: 지금 목록을 두고 파일 내용을 더합니다.\n`
+      + `목록 바꾸기: 파일에 없는 ${gone}곳이 목록에서 지워집니다.${unsaved(project)}`;
+    dialog.returnValue = '';
+    dialog.showModal();
+    return new Promise((resolve) => dialog.addEventListener('close', () => {
+      resolve(['add', 'replace'].includes(dialog.returnValue) ? dialog.returnValue : '');
+    }, { once: true }));
+  }
+
   // ---- 프로젝트 ----
   function askName(title, value, pickKind = false) {
     const dialog = $('name-dialog');
@@ -1784,19 +2031,30 @@
     $('name-kind').value = '';
     $('name-title').textContent = title;
     $('name-input').value = value;
+    $('name-error').hidden = true;
+    dialog.dataset.old = value;
     dialog.returnValue = '';
     dialog.showModal();
     return new Promise((resolve) => dialog.addEventListener('close', () => {
       const name = $('name-input').value.trim();
-      if (dialog.returnValue !== 'ok' || !name) { resolve(''); return; }
-      if (name !== value && store.projects.some((p) => p.name === name)) {
-        say('같은 이름의 프로젝트가 있습니다.');
-        resolve('');
-        return;
-      }
-      resolve(name);
+      resolve(dialog.returnValue === 'ok' ? name : '');
     }, { once: true }));
   }
+
+  // 이름이 비었거나 겹치면 창을 닫지 않고 알려 준다 (적은 내용이 남는다)
+  $('name-dialog').querySelector('form').addEventListener('submit', (event) => {
+    if (!event.submitter || event.submitter.value !== 'ok') return;
+    const name = $('name-input').value.trim();
+    const error = !name ? '이름을 입력해 주세요.'
+      : name !== $('name-dialog').dataset.old && store.projects.some((p) => p.name === name)
+        ? '같은 이름의 프로젝트가 있습니다.' : '';
+    if (!error) return;
+    event.preventDefault();
+    $('name-error').textContent = error;
+    $('name-error').hidden = false;
+    $('name-input').focus();
+  });
+  $('name-input').addEventListener('input', () => { $('name-error').hidden = true; });
 
   function openProject(id) {
     store.currentId = id;
@@ -1837,6 +2095,7 @@
   });
 
   $('add-facility').addEventListener('click', () => {
+    setSearch(false);
     routeOpen = false;
     pickingStart = false;
     renderRoute();
@@ -2250,4 +2509,6 @@
 
   show(current(), false);
   save();
+  restoreDraft();
+  guard();
 })();
